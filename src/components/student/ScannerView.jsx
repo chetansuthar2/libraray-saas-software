@@ -3,11 +3,10 @@ import jsQR from 'jsqr';
 import { useLibrary } from '../../context/LibraryContext';
 import {
   SH,
-  fmt,
   getPlan,
-  tm,
-  makeSeatQrValue,
   getShiftFromTimeSlot,
+  makeSeatQrValue,
+  tm,
 } from '../../utils/library';
 import { QrCode } from '../common/QrCode';
 import { CheckIcon, NavIcon } from '../common/Icons';
@@ -16,20 +15,18 @@ export function ScannerView() {
   const {
     state,
     currentStudent: s,
-    getHour,
     scanQrCheckInOut,
     showToast,
   } = useLibrary();
 
-  const [qrInput, setQrInput] = useState('');
   const [cameraOn, setCameraOn] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+  const [popupData, setPopupData] = useState(null);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
-  const fileInputRef = useRef(null);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current) {
@@ -47,21 +44,32 @@ export function ScannerView() {
   }, []);
 
   useEffect(() => {
+    try {
+      if (sessionStorage.getItem('lib_autostart_scan') === '1') {
+        sessionStorage.removeItem('lib_autostart_scan');
+        startCamera();
+      }
+    } catch {
+      // ignore storage errors
+    }
     return () => stopCamera();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopCamera]);
 
   const handleDecodedQr = useCallback(
     (rawText) => {
-      setQrInput(rawText);
       const res = scanQrCheckInOut(rawText, 'auto');
       setScanResult(res);
+      if (res?.ok) {
+        setPopupData(res);
+      }
     },
     [scanQrCheckInOut]
   );
 
   const startCamera = async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
-      showToast('Camera not supported here. Upload Seat QR image below.');
+      showToast('Camera is not supported in this browser.');
       return;
     }
     try {
@@ -104,72 +112,37 @@ export function ScannerView() {
       });
     } catch {
       stopCamera();
-      showToast('Camera permission denied or unavailable. Try Upload QR Image.');
+      showToast('Camera permission denied or camera not available.');
     }
-  };
-
-  const handleImageUpload = (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
-          inversionAttempts: 'attemptBoth',
-        });
-        if (!decoded?.data) {
-          const msg = 'No valid Seat QR code found in this image';
-          setScanResult({ ok: false, message: msg });
-          showToast(msg);
-          return;
-        }
-        handleDecodedQr(decoded.data);
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
   };
 
   if (!s) return null;
 
-  const p = getPlan(state.plans, s.plan);
-  const sh = SH[getShiftFromTimeSlot(s.timeSlot, p?.shift || 'day')];
+  const plan = getPlan(state.plans, s.plan);
+  const sh = SH[getShiftFromTimeSlot(s.timeSlot, plan?.shift || 'full')];
+  const planTime = s.timeSlot || `${sh.n} (${sh.s}:00 – ${sh.e}:00)`;
   const open = state.att.find((x) => x.sid === s.id && !x.out);
-  const isSeatUsed = (q) => state.att.some((x) => !x.out && x.seat === q);
-  const firstFreeSeat =
-    (open?.seat || (s.seat && state.seats.includes(s.seat) ? s.seat : state.seats.find((q) => !isSeatUsed(q)))) ||
-    state.seats[0] ||
-    'A1';
-  const previewQr = makeSeatQrValue(firstFreeSeat, state.qrSecret);
-  const h = getHour();
-  const mins = open ? Math.floor((Date.now() - open.in) / 6e4) : 0;
-  const recent = state.att
-    .filter((x) => x.sid === s.id)
-    .sort((a, b) => b.in - a.in)
-    .slice(0, 3);
-  const shiftLeft =
-    h < sh.s
-      ? `Starts at ${sh.s}:00`
-      : h >= sh.e
-      ? 'Shift has ended'
-      : `About ${sh.e - h} h left`;
+  const previewQr = makeSeatQrValue(
+    open?.seat || s.seat || state.seats[0] || 'A1',
+    state.qrSecret
+  );
 
   return (
-    <div
-      className="cols scn"
-      style={{ gridTemplateColumns: '1.1fr 1fr', alignItems: 'start' }}
-    >
-      <div className="card">
-        <div className={`vf ${cameraOn ? 'live' : ''}`}>
+    <>
+      <div className="card scn-card">
+        <div className="card-head" style={{ marginBottom: '16px' }}>
+          <div>
+            <h2>Camera QR Scanner</h2>
+            <div className="att-sub">
+              Point your camera at the Seat QR code to mark entry or exit
+            </div>
+          </div>
+          <span className={`tag ${open ? 'gn' : 'am'}`}>
+            {open ? `Inside · Seat ${open.seat} (${tm(open.in)})` : 'Not checked in'}
+          </span>
+        </div>
+
+        <div className={`vf vf-lg ${cameraOn ? 'live' : ''}`}>
           {cameraOn && (
             <video
               ref={videoRef}
@@ -189,156 +162,94 @@ export function ScannerView() {
           </div>
           <p>
             {cameraOn
-              ? 'Hold the Seat QR inside the frame to mark Entry / Exit'
-              : 'Scan any Seat QR at the desk to mark your Entry or Exit'}
+              ? 'Align the Seat QR code inside the frame'
+              : 'Camera is off — click below to start scanning'}
           </p>
         </div>
 
-        <div className="row" style={{ marginBottom: '14px' }}>
-          {!cameraOn ? (
-            <button type="button" className="b" style={{ flex: 1 }} onClick={startCamera}>
-              Start Camera Scan
-            </button>
-          ) : (
-            <button type="button" className="b s" style={{ flex: 1 }} onClick={stopCamera}>
-              Stop Camera
-            </button>
-          )}
-          <button
-            type="button"
-            className="b s"
-            style={{ flex: 1 }}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Upload Seat QR Image
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            style={{ display: 'none' }}
-            onChange={handleImageUpload}
-          />
-        </div>
-
-        {scanResult && (
-          <div
-            className={`al ${scanResult.ok ? 'gn' : 'rd'}`}
-            style={{ marginBottom: '14px' }}
-          >
+        {scanResult && !scanResult.ok && (
+          <div className="al rd" style={{ marginBottom: '14px' }}>
             {scanResult.message}
           </div>
         )}
 
-        <label>
-          Or paste Seat QR code
-          <input
-            id="dc"
-            placeholder="e.g. LIBRAONE:SEAT:A1:LIB26"
-            value={qrInput}
-            onChange={(e) => setQrInput(e.target.value)}
-          />
-        </label>
-
-        <button
-          type="button"
-          className="b"
-          style={{ width: '100%', marginTop: '14px', height: '46px' }}
-          onClick={() => setScanResult(scanQrCheckInOut(qrInput, 'auto'))}
-        >
-          {open ? 'Scan Seat QR & Check Out (Exit)' : 'Scan Seat QR & Check In (Entry)'}
-        </button>
-
-        <div className="codechip" style={{ flexWrap: 'wrap' }}>
-          <span>
-            Quick fill Seat <b>{firstFreeSeat}</b> QR
-          </span>
+        {!cameraOn ? (
           <button
             type="button"
-            className="b s sm"
-            onClick={() => setQrInput(previewQr)}
+            className="b scn-btn"
+            onClick={startCamera}
           >
-            Use {firstFreeSeat} QR
+            <NavIcon name="scan" />
+            <span>Start Camera Scan</span>
           </button>
-        </div>
+        ) : (
+          <button
+            type="button"
+            className="b s scn-btn"
+            onClick={stopCamera}
+          >
+            <span>Stop Camera</span>
+          </button>
+        )}
       </div>
 
-      <div style={{ display: 'grid', gap: '14px' }}>
+      {popupData && (
         <div
-          className={`stat ${open ? 'gn' : ''}`}
-          style={
-            open
-              ? undefined
-              : { background: 'var(--mt)', color: 'var(--tx)' }
-          }
+          id="md"
+          onClick={(e) => {
+            if (e.target.id === 'md') setPopupData(null);
+          }}
         >
-          <div className="dot">
-            {open ? (
-              <CheckIcon />
-            ) : (
-              <NavIcon name="att" style={{ width: '24px', height: '24px' }} />
-            )}
-          </div>
-          <div>
-            <b>{open ? 'You are inside' : 'Not checked in'}</b>
-            <span>
-              {open
-                ? `Seat ${open.seat} · since ${tm(open.in)} · ${Math.floor(
-                    mins / 60
-                  )}h ${mins % 60}m so far`
-                : 'Scan a Seat QR code at your desk to start'}
-            </span>
-            {open && open.flag && (
-              <div
-                className="tag am"
-                style={{ display: 'inline-block', marginTop: '6px' }}
-              >
-                {open.flag}
+          <div className="mb scan-pop">
+            <div className="scan-pop-top">
+              <div className="scan-pop-ic">
+                <CheckIcon />
               </div>
-            )}
-          </div>
-        </div>
+              <h2>
+                {popupData.action === 'out' ? 'Exit Saved' : 'Entry Saved'}
+              </h2>
+              <p>
+                {popupData.action === 'out'
+                  ? 'Your study hall check-out has been recorded'
+                  : 'Your study hall check-in has been recorded'}
+              </p>
+            </div>
 
-        <div className="card">
-          <div className="kv">
-            <span>Plan</span>
-            <b className="t">{p?.name}</b>
-          </div>
-          <div className="kv">
-            <span>Time slot</span>
-            <b className="t">
-              {s.timeSlot || `${sh.n}, ${sh.s}:00 to ${sh.e}:00`}
-            </b>
-          </div>
-          <div className="kv">
-            <span>Seat</span>
-            <b className="t">{open ? open.seat : s.seat || 'Pick via Seat QR'}</b>
-          </div>
-          <div className="kv">
-            <span>Right now</span>
-            <b className="t">{shiftLeft}</b>
-          </div>
-        </div>
+            <div className="scan-pop-seat">
+              <span>Seat Number</span>
+              <b>{popupData.seat}</b>
+            </div>
 
-        <div className="card">
-          <h2>Recent visits</h2>
-          {recent.length > 0 ? (
-            recent.map((x, idx) => (
-              <div className="li" key={`${x.in}-${idx}`}>
-                <div className="g">
-                  <b>{fmt(x.in)}</b>
-                  <small>Seat {x.seat}</small>
-                </div>
-                <span>
-                  {tm(x.in)} to {x.out ? tm(x.out) : 'now'}
-                </span>
+            <div className="scan-pop-details">
+              <div className="kv">
+                <span>Student Name</span>
+                <b className="t">{s.name}</b>
               </div>
-            ))
-          ) : (
-            <div className="empty">No visits yet.</div>
-          )}
+              <div className="kv">
+                <span>Plan</span>
+                <b className="t">{plan?.name || '-'}</b>
+              </div>
+              <div className="kv">
+                <span>Plan Time</span>
+                <b className="t">{planTime}</b>
+              </div>
+              <div className="kv">
+                <span>{popupData.action === 'out' ? 'Exit Time' : 'Entry Time'}</span>
+                <b className="t">{tm(popupData.timestamp || Date.now())}</b>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="b"
+              style={{ width: '100%', height: '44px' }}
+              onClick={() => setPopupData(null)}
+            >
+              Done
+            </button>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 }

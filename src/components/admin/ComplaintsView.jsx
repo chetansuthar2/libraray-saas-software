@@ -4,6 +4,15 @@ import { getResolvedCountdown } from '../../utils/library';
 import { Avatar } from '../common/Avatar';
 import { SearchIcon, SendIcon } from '../common/Icons';
 
+function BackArrowIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M19 12H5" />
+      <path d="M12 19l-7-7 7-7" />
+    </svg>
+  );
+}
+
 export function ComplaintsView() {
   const { state, replyComplaint } = useLibrary();
   const [query, setQuery] = useState('');
@@ -18,10 +27,12 @@ export function ComplaintsView() {
   });
 
   const [activeId, setActiveId] = useState(filtered[0]?.id ?? null);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
 
   useEffect(() => {
     if (!filtered.some((c) => c.id === activeId)) {
       setActiveId(filtered[0]?.id ?? null);
+      if (filtered.length === 0) setMobileChatOpen(false);
     }
   }, [filtered, activeId]);
 
@@ -51,8 +62,8 @@ export function ComplaintsView() {
 
   return (
     <>
-      <div className="bar2">
-        <div className="srch">
+      <div className={`bar2 comp-toolbar ${mobileChatOpen ? 'mob-hide-chat' : ''}`}>
+        <div className="srch comp-srch">
           <SearchIcon />
           <input
             placeholder="Search by student, topic or issue"
@@ -71,10 +82,11 @@ export function ComplaintsView() {
           </div>
         </div>
       ) : (
-        <div className="comp-inbox">
+        <div className={`comp-inbox ${mobileChatOpen ? 'chat-open' : 'list-open'}`}>
+          {/* Left / Mobile Screen 1: Chat List */}
           <div className="comp-sidebar">
             <div className="comp-sidebar-head">
-              <span>Tickets</span>
+              <span>Chats</span>
               <span className="count-pill">{filtered.length}</span>
             </div>
             <div className="comp-ticket-list">
@@ -88,7 +100,10 @@ export function ComplaintsView() {
                     key={c.id}
                     type="button"
                     className={`comp-ticket-row ${isSel ? 'on' : ''}`}
-                    onClick={() => setActiveId(c.id)}
+                    onClick={() => {
+                      setActiveId(c.id);
+                      setMobileChatOpen(true);
+                    }}
                   >
                     <Avatar person={stu} />
                     <div className="comp-ticket-info">
@@ -109,23 +124,32 @@ export function ComplaintsView() {
             </div>
           </div>
 
+          {/* Right / Mobile Screen 2: Active Chat */}
           {activeTicket && activeStudent && (
             <div className="comp-detail">
               <div className="comp-detail-head">
-                <div className="row" style={{ flexWrap: 'nowrap', gap: '12px' }}>
+                <div className="row comp-head-left" style={{ flexWrap: 'nowrap', gap: '10px', minWidth: 0 }}>
+                  <button
+                    type="button"
+                    className="comp-back-btn"
+                    onClick={() => setMobileChatOpen(false)}
+                    aria-label="Back to chats"
+                  >
+                    <BackArrowIcon />
+                  </button>
                   <Avatar person={activeStudent} />
-                  <div>
-                    <div className="row" style={{ gap: '8px' }}>
-                      <b style={{ fontSize: '15.5px' }}>{activeStudent.name}</b>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: '8px', flexWrap: 'nowrap' }}>
+                      <b className="comp-chat-name">{activeStudent.name}</b>
                       <span className="comp-topic">{activeTicket.cat}</span>
                     </div>
-                    <small className="mu">
-                      {activeStudent.uid} · {activeStudent.phone} · Ticket #{activeTicket.id}
+                    <small className="mu comp-chat-sub">
+                      {activeStudent.uid} · Ticket #{activeTicket.id}
                     </small>
                   </div>
                 </div>
 
-                <div className="row" style={{ gap: '8px' }}>
+                <div className="row comp-head-right" style={{ gap: '8px' }}>
                   {activeTicket.status === 'Resolved' && (
                     <span className="comp-expire-note">
                       {getResolvedCountdown(activeTicket)}
@@ -156,12 +180,22 @@ export function ComplaintsView() {
                   <div className="comp-bubble">{activeTicket.msg}</div>
                 </div>
 
-                {adminMessages.map((m, idx) => (
-                  <div className="comp-bubble-wrap me" key={idx}>
-                    <div className="comp-bubble-meta">Admin · {m.time}</div>
-                    <div className="comp-bubble me">{m.text}</div>
-                  </div>
-                ))}
+                {adminMessages.map((m, idx) => {
+                  const isMe = m.sender !== 'student';
+                  return (
+                    <div
+                      className={`comp-bubble-wrap ${isMe ? 'me' : ''}`}
+                      key={idx}
+                    >
+                      <div className="comp-bubble-meta">
+                        {isMe ? 'Admin' : activeStudent.name} · {m.time}
+                      </div>
+                      <div className={`comp-bubble ${isMe ? 'me' : ''}`}>
+                        {m.text}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="comp-composer">

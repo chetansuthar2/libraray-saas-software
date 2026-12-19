@@ -1,44 +1,68 @@
 import React from 'react';
 
 export function RingChart({ daysLeft, totalDays }) {
-  const r = 46;
+  const r = 45;
   const c = 2 * Math.PI * r;
-  const p = Math.max(0, Math.min(1, daysLeft / totalDays));
+  const safeTotal = Math.max(1, totalDays || 1);
+  const clamped = Math.max(0, daysLeft);
+  const p = Math.max(0, Math.min(1, clamped / safeTotal));
+  const isUrgent = daysLeft <= 3;
 
   return (
-    <svg viewBox="0 0 110 110" width="128" height="128" style={{ flex: 'none' }}>
+    <svg
+      className="ring-chart-svg"
+      viewBox="0 0 116 116"
+      width="124"
+      height="124"
+      style={{ flex: 'none', filter: 'drop-shadow(0 8px 20px rgba(0, 0, 0, 0.28))' }}
+    >
+      <defs>
+        <linearGradient id="ringAccentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor={isUrgent ? '#fbbf24' : '#818cf8'} />
+          <stop offset="100%" stopColor={isUrgent ? '#f59e0b' : '#38bdf8'} />
+        </linearGradient>
+      </defs>
       <circle
-        cx="55"
-        cy="55"
+        cx="58"
+        cy="58"
         r={r}
-        fill="none"
-        stroke="rgba(255,255,255,.18)"
+        fill="rgba(255,255,255,0.03)"
+        stroke="rgba(255,255,255,0.12)"
         strokeWidth="9"
       />
       <circle
-        cx="55"
-        cy="55"
+        cx="58"
+        cy="58"
         r={r}
         fill="none"
-        stroke="#e3b04b"
+        stroke="url(#ringAccentGrad)"
         strokeWidth="9"
         strokeLinecap="round"
         strokeDasharray={`${c * p} ${c}`}
-        transform="rotate(-90 55 55)"
+        transform="rotate(-90 58 58)"
+        style={{ transition: 'stroke-dasharray 0.5s ease' }}
       />
       <text
-        x="55"
-        y="56"
+        x="58"
+        y="57"
         textAnchor="middle"
-        fill="#fff"
-        fontFamily="Fraunces,serif"
+        fill="#ffffff"
+        fontFamily="Outfit, Plus Jakarta Sans, sans-serif"
         fontSize="30"
         fontWeight="700"
       >
-        {Math.max(daysLeft, 0)}
+        {clamped}
       </text>
-      <text x="55" y="74" textAnchor="middle" fill="#a9b9cf" fontSize="11">
-        days left
+      <text
+        x="58"
+        y="76"
+        textAnchor="middle"
+        fill="#a5b8d4"
+        fontFamily="Plus Jakarta Sans, sans-serif"
+        fontSize="11"
+        fontWeight="600"
+      >
+        {clamped === 1 ? 'day left' : 'days left'}
       </text>
     </svg>
   );

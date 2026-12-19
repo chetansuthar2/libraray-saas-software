@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import {
   PLAN_DURATIONS,
+  addDays,
   defaultTimeSlotForShift,
   formatDuration,
   generateSeats,
@@ -16,16 +17,32 @@ import { downloadReceiptPdf } from '../../utils/receiptPdf';
 import { DownloadIcon } from './Icons';
 
 function ReceiptModal({ payId, withCreds }) {
-  const { state, closeModal, showToast } = useLibrary();
+  const {
+    state,
+    activeTenant,
+    closeModal,
+    showToast,
+    welcomeEmailStatus,
+    resendWelcomeEmail,
+  } = useLibrary();
   const pay = state.pays.find((p) => p.id === payId);
   if (!pay) return null;
 
   const student = state.students.find((q) => q.id === pay.sid) || {};
   const plan = state.plans.find((pl) => pl.name === pay.plan) || getPlan(state.plans, student.plan);
+  const libName = activeTenant?.name || 'Library ERP';
+  const ownerName = activeTenant?.ownerName || '';
+  const libSub = [ownerName ? `Owner: ${ownerName}` : '', activeTenant?.city || '']
+    .filter(Boolean)
+    .join(' · ') || 'Study Hall & Membership Suite';
+  const emailInfo =
+    welcomeEmailStatus && welcomeEmailStatus.payId === pay.id
+      ? welcomeEmailStatus
+      : null;
 
   const handleDownloadPdf = () => {
-    downloadReceiptPdf(pay, student, plan);
-    showToast(`Downloaded Library-Receipt-${pay.id}.pdf`);
+    downloadReceiptPdf(pay, student, plan, activeTenant);
+    showToast(`Downloaded receipt PDF for ${libName}`);
   };
 
   return (
@@ -42,8 +59,8 @@ function ReceiptModal({ payId, withCreds }) {
       <div className="rcpt-card">
         <div className="rcpt-banner">
           <div>
-            <b>Library ERP</b>
-            <span>Study Hall & Membership Suite</span>
+            <b>{libName}</b>
+            <span>{libSub}</span>
           </div>
           <div style={{ textAlign: 'right' }}>
             <small>RECEIPT</small>
@@ -103,47 +120,86 @@ function ReceiptModal({ payId, withCreds }) {
         </div>
       )}
 
-      <button
-        type="button"
-        className="b"
-        style={{ width: '100%', marginTop: '16px' }}
-        onClick={handleDownloadPdf}
-      >
-        <DownloadIcon /> Download PDF
-      </button>
+      {student.email && (emailInfo || withCreds) && (
+        <div
+          className={`rcpt-mail-bar ${
+            emailInfo?.status === 'sent'
+              ? 'sent'
+              : emailInfo?.status === 'error'
+              ? 'err'
+              : 'sending'
+          }`}
+        >
+          <span className="rcpt-mail-msg">
+            {emailInfo?.message || `Ready to email receipt to ${student.email}`}
+          </span>
+          {emailInfo?.status !== 'sending' && (
+            <button
+              type="button"
+              className="b s sm"
+              onClick={() => resendWelcomeEmail(pay.id)}
+            >
+              {emailInfo?.status === 'sent' ? 'Resend' : 'Send Email'}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="rcpt-btn-row">
+        <button
+          type="button"
+          className="b"
+          style={{ flex: 1 }}
+          onClick={handleDownloadPdf}
+        >
+          <DownloadIcon /> Download PDF
+        </button>
+        {student.email && !withCreds && (
+          <button
+            type="button"
+            className="b s"
+            disabled={emailInfo?.status === 'sending'}
+            onClick={() => resendWelcomeEmail(pay.id)}
+          >
+            {emailInfo?.status === 'sending' ? 'Sending...' : 'Email Receipt'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
 function RegisterStudentModal() {
   const { state, generatedPw, addStudent, closeModal } = useLibrary();
-  const plans = getSeatPlans(state.plans).filter((p) => p.days > 1);
-  const firstPlan = plans[0];
+  const allSeatPlans = getSeatPlans(state.plans).filter((p) => p.days > 1);
+  const monthlyPlans = allSeatPlans.filter((p) => p.days >= 28 && p.days <= 31);
+  const offerPlans = allSeatPlans.filter((p) => !(p.days >= 28 && p.days <= 31));
+  const basePlans = monthlyPlans.length > 0 ? monthlyPlans : allSeatPlans;
+  const firstPlan = basePlans[0];
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [addr, setAddr] = useState('');
   const [idProof, setIdProof] = useState('');
-  const [planId, setPlanId] = useState(firstPlan ? String(firstPlan.id) : '');
-  const initialShift = firstPlan?.shift || 'day';
-  const [slotChoice, setSlotChoice] = useState(
-    initialShift === 'full' ? 'full' : initialShift === 'night' ? 'night' : 'day'
-  );
+  const [basePlanId, setBasePlanId] = useState(firstPlan ? String(firstPlan.id) : '');
+  const [selectedOfferId, setSelectedOfferId] = useState(''); // '' = regular base monthly plan
   const [startDate, setStartDate] = useState(today());
   const [payMode, setPayMode] = useState('Cash');
   const [password, setPassword] = useState(generatedPw);
 
-  const selectedPlan = getPlan(state.plans, planId) || firstPlan;
-  const timeSlot = defaultTimeSlotForShift(slotChoice);
-
-  const handlePlanChange = (nextPlanId) => {
-    setPlanId(nextPlanId);
-    const np = getPlan(state.plans, nextPlanId);
-    if (np?.shift === 'full') setSlotChoice('full');
-    else if (np?.shift === 'night') setSlotChoice('night');
-    else if (np?.shift === 'day') setSlotChoice('day');
-  };
+  const selectedBasePlan = getPlan(state.plans, basePlanId) || firstPlan;
+  const selectedOfferPlan = selectedOfferId
+    ? offerPlans.find((p) => String(p.id) === String(selectedOfferId)) || null
+    : null;
+  const effectivePlan = selectedOfferPlan || selectedBasePlan;
+  const totalDays = effectivePlan ? effectivePlan.days : 0;
+  const totalAmount = effectivePlan ? effectivePlan.price : 0;
+  const validTill =
+    startDate && totalDays > 0 ? addDays(startDate, totalDays - 1) : '';
+  const timeSlot = defaultTimeSlotForShift(
+    selectedBasePlan?.shift || effectivePlan?.shift || 'day'
+  );
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -152,7 +208,7 @@ function RegisterStudentModal() {
       phone,
       email,
       addr,
-      planId,
+      planId: effectivePlan ? String(effectivePlan.id) : basePlanId,
       timeSlot,
       idProof,
       startDate,
@@ -168,13 +224,20 @@ function RegisterStudentModal() {
           <h2>Register New Student</h2>
           <p>Students scan any free seat QR code at the hall for daily check-in.</p>
         </div>
-        <button type="button" className="b s sm" onClick={closeModal}>
-          Close
+        <button
+          type="button"
+          className="reg-close-btn"
+          onClick={closeModal}
+          aria-label="Close"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
         </button>
       </div>
 
       <div className="reg-body">
-        <div className="reg-sec">
+        <div className="reg-sec reg-col-left">
           <div className="reg-sec-title">
             <span className="reg-num">1</span>
             <b>Student Details</b>
@@ -227,111 +290,123 @@ function RegisterStudentModal() {
           </div>
         </div>
 
-        <div className="reg-sec">
-          <div className="reg-sec-title">
-            <span className="reg-num">2</span>
-            <b>Plan &amp; Time Slot</b>
-          </div>
-
-          <div className="fgm">
-            <label>
-              Membership plan
-              <select value={planId} onChange={(e) => handlePlanChange(e.target.value)}>
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {inr(p.price)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Start date
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-              />
-            </label>
-
-            <div className="full">
-              <span className="walk-lbl">Time slot</span>
-              <div className="reg-slots">
-                {[
-                  { key: 'full', title: 'Full Day', sub: '06:00 – 23:00' },
-                  { key: 'day', title: 'Half · Morning', sub: '06:00 – 16:00' },
-                  { key: 'night', title: 'Half · Night', sub: '16:00 – 23:00' },
-                ].map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    className={`reg-slot-btn ${slotChoice === opt.key ? 'on' : ''}`}
-                    onClick={() => setSlotChoice(opt.key)}
-                  >
-                    <b>{opt.title}</b>
-                    <small>{opt.sub}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="reg-sec">
-          <div className="reg-sec-title">
-            <span className="reg-num">3</span>
-            <b>Payment &amp; Portal Login</b>
-          </div>
-
-          <div className="fgm">
-            <div>
-              <span className="walk-lbl">Payment mode</span>
-              <div className="walk-pay-toggle">
-                {['Cash', 'UPI'].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={payMode === m ? 'on' : ''}
-                    onClick={() => setPayMode(m)}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
+        <div className="reg-col-right">
+          <div className="reg-sec">
+            <div className="reg-sec-title">
+              <span className="reg-num">2</span>
+              <b>Membership Plan</b>
             </div>
 
-            <label>
-              Student app password
-              <div className="row" style={{ flexWrap: 'nowrap' }}>
-                <input
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="b s"
-                  onClick={() => setPassword(rp())}
+            <div className="fgm">
+              <label>
+                Membership plan
+                <select
+                  value={basePlanId}
+                  onChange={(e) => {
+                    setBasePlanId(e.target.value);
+                    setSelectedOfferId('');
+                  }}
                 >
-                  Generate
-                </button>
+                  {basePlans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} · {inr(p.price)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Start date
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </label>
+              {offerPlans.length > 0 && (
+                <label className="full">
+                  Duration / Offer plan
+                  <select
+                    value={selectedOfferId}
+                    onChange={(e) => setSelectedOfferId(e.target.value)}
+                  >
+                    <option value="">
+                      Regular ({formatDuration(selectedBasePlan?.days || 30)} ·{' '}
+                      {inr(selectedBasePlan?.price || 0)})
+                    </option>
+                    {offerPlans.map((op) => (
+                      <option key={op.id} value={String(op.id)}>
+                        {op.name} · {op.days}d · {inr(op.price)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {effectivePlan && (
+                <div className="reg-validity-box full">
+                  <span>Validity preview</span>
+                  <b>
+                    {totalDays} days · Valid till {validTill || '-'}
+                  </b>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="reg-sec">
+            <div className="reg-sec-title">
+              <span className="reg-num">3</span>
+              <b>Payment &amp; Portal Login</b>
+            </div>
+
+            <div className="fgm">
+              <div>
+                <span className="walk-lbl">Payment mode</span>
+                <div className="walk-pay-toggle">
+                  {['Cash', 'UPI'].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={payMode === m ? 'on' : ''}
+                      onClick={() => setPayMode(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </label>
+
+              <label>
+                Student app password
+                <div className="row" style={{ flexWrap: 'nowrap', gap: '8px' }}>
+                  <input
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="b s reg-gen-btn"
+                    onClick={() => setPassword(rp())}
+                  >
+                    Generate
+                  </button>
+                </div>
+              </label>
+            </div>
           </div>
         </div>
       </div>
 
       <div className="reg-foot">
         <div className="reg-total">
-          <span>Plan amount</span>
-          <b>{selectedPlan ? inr(selectedPlan.price) : '₹0'}</b>
+          <span>
+            Plan amount
+            {selectedOfferPlan ? ` (${selectedOfferPlan.name})` : ''}
+          </span>
+          <b>{effectivePlan ? inr(totalAmount) : '₹0'}</b>
         </div>
-        <div className="row">
-          <button type="button" className="b s" onClick={closeModal}>
-            Cancel
-          </button>
-          <button type="submit" className="b">
-            Register Student
-          </button>
-        </div>
+        <button type="submit" className="b reg-submit-btn">
+          Register Student
+        </button>
       </div>
     </form>
   );
@@ -901,7 +976,7 @@ function AddEnquiryModal() {
   return (
     <form className="mb" onSubmit={handleSubmit}>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
-        <h2 style={{ margin: 0 }}>Add New Enquiry</h2>
+        <h2 style={{ margin: 0 }}>Add New Follow Up</h2>
         <button type="button" className="b s sm" onClick={closeModal}>
           Close
         </button>
@@ -951,7 +1026,7 @@ function AddEnquiryModal() {
 
       <div className="row" style={{ marginTop: '18px' }}>
         <button type="submit" className="b" style={{ flex: 1 }}>
-          Save Enquiry
+          Save Follow Up
         </button>
         <button type="button" className="b s" onClick={closeModal}>
           Cancel

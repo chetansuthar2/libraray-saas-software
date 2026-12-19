@@ -9,6 +9,7 @@ const PAGE_SIZE = 6;
 export function EnquiryView() {
   const {
     state,
+    activeTenant,
     openEnquiryModal,
     deleteEnquiry,
     deleteStudent,
@@ -73,16 +74,16 @@ export function EnquiryView() {
       phone: e.phone,
       planLabel: e.interest + (e.note ? ` · ${e.note}` : ''),
       dateValue: e.date,
-      badgeText: 'New Enquiry',
+      badgeText: 'New Follow Up',
       badgeCls: 'gn',
       waHref: `https://wa.me/91${e.phone}?text=${encodeURIComponent(
-        `Hi ${e.name}, thank you for enquiring about Library ERP (${e.interest}). Let us know when you would like to visit and join!`
+        `Hi ${e.name}, thank you for enquiring about ${activeTenant?.name || 'our library'} (${e.interest}). Let us know when you would like to visit and join!`
       )}`,
       sortOrder: 999,
     }));
 
     return [...expiredStudents, ...expiringStudents, ...manualItems];
-  }, [state.students, state.plans, state.enquiries]);
+  }, [state.students, state.plans, state.enquiries, activeTenant]);
 
   const qLower = query.trim().toLowerCase();
   const filtered = useMemo(() => {
@@ -99,8 +100,8 @@ export function EnquiryView() {
 
   return (
     <>
-      <div className="bar2" style={{ justifyContent: 'space-between' }}>
-        <div className="srch" style={{ flex: '1 1 260px', maxWidth: '400px' }}>
+      <div className="bar2 enq-toolbar" style={{ justifyContent: 'space-between' }}>
+        <div className="srch enq-srch" style={{ flex: '1 1 260px', maxWidth: '400px' }}>
           <SearchIcon />
           <input
             placeholder="Search student name or mobile..."
@@ -112,13 +113,14 @@ export function EnquiryView() {
           />
         </div>
 
-        <button type="button" className="b" onClick={openEnquiryModal}>
-          + Add Enquiry
+        <button type="button" className="b enq-add-btn" onClick={openEnquiryModal}>
+          + Add Follow Up
         </button>
       </div>
 
-      <div className="card" style={{ padding: '16px 20px' }}>
-        <div className="tw">
+      <div className="card stu-list-card">
+        {/* Desktop Table */}
+        <div className="tw enq-desk-only">
           <table className="stu-table">
             <thead>
               <tr>
@@ -231,7 +233,7 @@ export function EnquiryView() {
                               title={
                                 item.student
                                   ? 'Delete student and all records'
-                                  : 'Delete enquiry'
+                                  : 'Delete follow up'
                               }
                               onClick={() => setConfirmKey(item.key)}
                             >
@@ -246,12 +248,120 @@ export function EnquiryView() {
               ) : (
                 <tr>
                   <td colSpan={5} className="empty">
-                    No pending enquiries or unrenewed expired plans right now.
+                    No pending follow ups or unrenewed expired plans right now.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile App-Style Follow Up Cards */}
+        <div className="enq-mob-cards">
+          {pagedItems.length > 0 ? (
+            pagedItems.map((item) => {
+              const avatarPerson = item.student || {
+                id: item.enquiryId || 9,
+                name: item.name,
+              };
+              const isConfirming = confirmKey === item.key;
+
+              return (
+                <div className="stu-mcard enq-mcard" key={`m-${item.key}`}>
+                  <div className="stu-mcard-top">
+                    <div className="row" style={{ flexWrap: 'nowrap', gap: '10px', minWidth: 0 }}>
+                      <Avatar person={avatarPerson} />
+                      <div style={{ minWidth: 0 }}>
+                        <b className="stu-mcard-name">{item.name}</b>
+                        <small className="mu stu-mcard-meta">{item.planLabel}</small>
+                      </div>
+                    </div>
+                    <span className={`tag ${item.badgeCls}`} style={{ flexShrink: 0, fontSize: '10.5px' }}>
+                      {item.badgeText}
+                    </span>
+                  </div>
+
+                  <div className="enq-mcard-meta">
+                    <span className="enq-mcard-phone">
+                      <PhoneIcon />
+                      <b>{item.phone}</b>
+                    </span>
+                    <small className="mu">{item.dateValue}</small>
+                  </div>
+
+                  <div className="enq-mcard-actions">
+                    <a
+                      className="b s sm enq-call-btn enq-act-grow"
+                      href={`tel:${item.phone}`}
+                      title={`Call ${item.phone}`}
+                    >
+                      <PhoneIcon /> Call
+                    </a>
+                    <a
+                      className="b s sm enq-wa-btn enq-act-grow"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={item.waHref}
+                      title={`WhatsApp ${item.name}`}
+                    >
+                      WhatsApp
+                    </a>
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          className="b sm danger-btn"
+                          onClick={() => {
+                            if (item.student) deleteStudent(item.student.id);
+                            else deleteEnquiry(item.enquiryId);
+                            setConfirmKey('');
+                          }}
+                        >
+                          Del
+                        </button>
+                        <button
+                          type="button"
+                          className="b s sm"
+                          onClick={() => setConfirmKey('')}
+                        >
+                          No
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {item.student && (
+                          <button
+                            type="button"
+                            className="b s sm"
+                            onClick={() => openProfileModal(item.student.id)}
+                          >
+                            Profile
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="plan-del-btn"
+                          style={{ width: '34px', height: '34px', flexShrink: 0 }}
+                          title={
+                            item.student
+                              ? 'Delete student and all records'
+                              : 'Delete follow up'
+                          }
+                          onClick={() => setConfirmKey(item.key)}
+                        >
+                          <TrashIcon />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="empty" style={{ textAlign: 'center', padding: '24px 0' }}>
+              No pending follow ups or unrenewed expired plans right now.
+            </div>
+          )}
         </div>
 
         {filtered.length > PAGE_SIZE && (

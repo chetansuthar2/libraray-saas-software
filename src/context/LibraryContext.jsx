@@ -1,16 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   AT,
+  SAT,
   ST,
   SH,
   today,
+  fmt,
   addDays,
   diffDays,
   rp,
   uid,
   createSeedData,
-  loadState,
-  saveState,
   getPlan,
   isActive,
   isAddonActive,
@@ -22,17 +22,58 @@ import {
   getOccupant,
   defaultTimeSlotForShift,
   getShiftFromTimeSlot,
+  normalizeAttendance,
   normalizeComplaints,
   syncNotificationsForState,
   RESOLVED_RETENTION_MS,
 } from '../utils/library';
+import {
+  createBlankTenantData,
+  deleteTenantStorage,
+  findStudentAcrossTenants,
+  getSaasPlan,
+  getTenantEffectiveStatus,
+  loadSaasRegistry,
+  loadSaasSession,
+  loadTenantState,
+  makePrefix,
+  saveSaasRegistry,
+  saveSaasSession,
+  saveTenantState,
+  slugify,
+} from '../utils/saas';
 import { buildFormattedLoginText } from '../utils/receiptPdf';
+import { sendWelcomeStudentEmail, sendTenantWelcomeEmail } from '../utils/emailService';
 
 const LibraryContext = createContext(null);
 
 export function LibraryProvider({ children }) {
-  const [state, setState] = useState(() => loadState());
-  const [view, setViewState] = useState('dash');
+  const [saasRegistry, setSaasRegistry] = useState(() => loadSaasRegistry());
+  const [session, setSession] = useState(() => loadSaasSession());
+  const [saasModal, setSaasModal] = useState(null);
+  const [saasVersion, setSaasVersion] = useState(0);
+
+  const initialTenant = (() => {
+    const reg = loadSaasRegistry();
+    const sess = loadSaasSession();
+    if (sess?.tenantId) {
+      return reg.tenants.find((t) => t.id === sess.tenantId) || reg.tenants[0] || null;
+    }
+    return reg.tenants[0] || null;
+  })();
+
+  const [activeTenantId, setActiveTenantId] = useState(() => initialTenant?.id || null);
+  const [state, setState] = useState(() => {
+    const sess = loadSaasSession();
+    const base = initialTenant ? loadTenantState(initialTenant) : createSeedData();
+    return { ...base, sess: sess || null };
+  });
+  const [view, setViewState] = useState(() => {
+    const sess = loadSaasSession();
+    if (sess?.role === 'superadmin') return 'sa_dash';
+    if (sess?.role === 'student') return 'home';
+    return 'dash';
+  });
   const [hourOverride, setHourOverride] = useState(null);
   const [pick, setPick] = useState(null);
   const [seatShift, setSeatShift] = useState('day');
@@ -40,6 +81,8 @@ export function LibraryProvider({ children }) {
   const [histMonth, setHistMonth] = useState(() => today().slice(0, 7));
   const [generatedPw, setGeneratedPw] = useState(() => rp());
   const [modal, setModal] = useState(null);
+  const [welcomeEmailStatus, setWelcomeEmailStatus] = useState(null);
+  const [tenantEmailStatus, setTenantEmailStatus] = useState(null);
   const [profileStudentId, setProfileStudentId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [tick, setTick] = useState(0);
@@ -53,6 +96,7 @@ export function LibraryProvider({ children }) {
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
   const toastTimer = useRef(null);
+  const lastMonthRef = useRef(today().slice(0, 7));
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -67,9 +111,22 @@ export function LibraryProvider({ children }) {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const activeTenant =
+    saasRegistry.tenants.find((t) => t.id === activeTenantId) || null;
+
   useEffect(() => {
-    saveState(state);
-  }, [state]);
+    saveSaasRegistry(saasRegistry);
+  }, [saasRegistry]);
+
+  useEffect(() => {
+    saveSaasSession(session);
+  }, [session]);
+
+  useEffect(() => {
+    if (activeTenantId && state) {
+      saveTenantState(activeTenantId, state);
+    }
+  }, [state, activeTenantId]);
 
   // Sync rule-based student reminders & admin expiry notifications whenever students or rules update
   useEffect(() => {
@@ -104,9 +161,36 @@ export function LibraryProvider({ children }) {
     return () => clearInterval(id);
   }, [state.comps]);
 
+  // Automatically remove previous months' attendance records from both UI & localStorage DB
+  useEffect(() => {
+    const pruneAttendance = () => {
+      const curMonth = today().slice(0, 7);
+      if (curMonth !== lastMonthRef.current) {
+        lastMonthRef.current = curMonth;
+        setHistMonth(curMonth);
+      }
+      const hasExpiredAtt = (state.att || []).some(
+        (x) => !x?.in || fmt(x.in).slice(0, 7) < curMonth
+      );
+      if (hasExpiredAtt) {
+        setState((prev) => ({
+          ...prev,
+          att: normalizeAttendance(prev.att),
+        }));
+      }
+    };
+    pruneAttendance();
+    const id = setInterval(pruneAttendance, 60000);
+    return () => clearInterval(id);
+  }, [state.att]);
+
   // Keep current view valid for current session role
   useEffect(() => {
     if (!state.sess) return;
+    if (state.sess.role === 'superadmin') {
+      if (!SAT[view]) setViewState('sa_dash');
+      return;
+    }
     if (state.sess.role === 'admin' && view === 'stu_profile') return;
     const tabs = state.sess.role === 'admin' ? AT : ST;
     if (!tabs[view]) {
@@ -150,60 +234,686 @@ export function LibraryProvider({ children }) {
 
   const login = useCallback(
     (username, password, roleOverride) => {
-      const role = roleOverride || loginRole;
-      const u = username.trim();
-      const w = password;
-      if (role === 'admin') {
-        if (u.toLowerCase() !== 'admin' || w !== state.adminPw) {
-          showToast('Wrong username or password');
+      const u = String(username || '').trim();
+      const w = String(password || '');
+
+      if (!u || !w) {
+        showToast('Please enter your ID / username and password');
+        return false;
+      }
+
+      // 1. Check Super Admin (Main Admin)
+      const sa = saasRegistry.superAdmin;
+      if (
+        !roleOverride &&
+        u.toLowerCase() === String(sa?.username || 'superadmin').toLowerCase() &&
+        w === sa?.pw
+      ) {
+        const saSess = { role: 'superadmin' };
+        setSession(saSess);
+        setState((prev) => ({ ...prev, sess: saSess }));
+        setViewState('sa_dash');
+        setPick(null);
+        setSaasVersion((v) => v + 1);
+        return true;
+      }
+
+      const verifyAdminAccess = (tenant) => {
+        const eff = getTenantEffectiveStatus(tenant);
+        if (eff === 'suspended') {
+          showToast(
+            `Admin account is blocked for ${tenant.name}. Contact Main Admin (${saasRegistry.supportPhone}).`
+          );
           return false;
         }
-        setState((prev) => ({ ...prev, sess: { role: 'admin' } }));
+        if (eff === 'expired') {
+          showToast(
+            `Subscription expired for ${tenant.name}. Contact Main Admin (${saasRegistry.supportPhone}).`
+          );
+          return false;
+        }
+        return true;
+      };
+
+      const enterTenantAsAdmin = (tenant) => {
+        const tState = loadTenantState(tenant);
+        const admSess = { role: 'admin', tenantId: tenant.id };
+        setLoginRole('admin');
+        setActiveTenantId(tenant.id);
+        setSession(admSess);
+        setState({ ...tState, sess: admSess });
         setViewState('dash');
         setPick(null);
         return true;
-      } else {
-        const s = state.students.find(
-          (x) => x.uid.toLowerCase() === u.toLowerCase() || x.phone === u
-        );
-        if (!s || s.pw !== w) {
-          showToast('Wrong ID or password');
-          return false;
-        }
-        const plan = getPlan(state.plans, s.plan);
-        setState((prev) => ({ ...prev, sess: { role: 'student', id: s.id } }));
+      };
+
+      const enterTenantAsStudent = (tenant, stu) => {
+        const tState = loadTenantState(tenant);
+        const plan = getPlan(tState.plans, stu.plan);
+        const stuSess = { role: 'student', tenantId: tenant.id, id: stu.id };
+        setLoginRole('student');
+        setActiveTenantId(tenant.id);
+        setSession(stuSess);
+        setState({ ...tState, sess: stuSess });
         setViewState('home');
         if (plan?.shift) setSeatShift(plan.shift);
         setPick(null);
         return true;
+      };
+
+      // Explicit role override path (legacy demoLogin compatibility)
+      if (roleOverride === 'admin') {
+        const matchTenant = saasRegistry.tenants.find(
+          (t) =>
+            String(t.adminUsername || '').toLowerCase() === u.toLowerCase() &&
+            t.adminPw === w
+        );
+        if (!matchTenant) {
+          showToast('Wrong username or password');
+          return false;
+        }
+        if (!verifyAdminAccess(matchTenant)) return false;
+        return enterTenantAsAdmin(matchTenant);
       }
+
+      // 2. Auto-detect any Library Admin across all SaaS tenants
+      const matchedTenantAdmin = saasRegistry.tenants.find(
+        (t) =>
+          (String(t.adminUsername || '').toLowerCase() === u.toLowerCase() ||
+            String(t.phone || '') === u) &&
+          t.adminPw === w
+      );
+      if (matchedTenantAdmin) {
+        if (!verifyAdminAccess(matchedTenantAdmin)) return false;
+        return enterTenantAsAdmin(matchedTenantAdmin);
+      }
+
+      // 3. Auto-detect any Student across all SaaS tenants
+      // Students keep full access (login, QR scan, seat chart, etc.) even if admin is blocked.
+      const matchedStudentHit = findStudentAcrossTenants(saasRegistry.tenants, u, w);
+      if (matchedStudentHit) {
+        return enterTenantAsStudent(matchedStudentHit.tenant, matchedStudentHit.student);
+      }
+
+      showToast('Wrong ID, username or password');
+      return false;
     },
-    [loginRole, state.adminPw, state.students, state.plans, showToast]
+    [saasRegistry, showToast]
   );
 
   const demoLogin = useCallback(
     (role) => {
       setLoginRole(role);
-      const u = role === 'admin' ? 'admin' : 'LIB1002';
-      const w = role === 'admin' ? 'admin123' : 'pass123';
+      const primary = saasRegistry.tenants[0];
+      if (!primary) return;
+      const u = role === 'admin' ? primary.adminUsername : 'LIB1002';
+      const w = role === 'admin' ? primary.adminPw : 'pass123';
       login(u, w, role);
     },
-    [login]
+    [login, saasRegistry.tenants]
   );
 
   const logout = useCallback(() => {
+    setSession(null);
     setState((prev) => ({ ...prev, sess: null }));
     setModal(null);
+    setSaasModal(null);
     setPick(null);
+    setSaasVersion((v) => v + 1);
   }, []);
 
   const resetData = useCallback(() => {
-    const seeded = createSeedData();
-    setState(seeded);
+    if (!activeTenant) return;
+    const restored = activeTenant.isPrimary
+      ? createSeedData()
+      : createBlankTenantData(activeTenant, Math.min(24, activeTenant.maxSeats || 24));
+    restored.adminPw = activeTenant.adminPw;
+    saveTenantState(activeTenant.id, restored);
+    setState({ ...restored, sess: session });
     setPick(null);
     setModal(null);
-    showToast('Demo data restored');
+    setSaasVersion((v) => v + 1);
+    showToast(activeTenant.isPrimary ? 'Demo data restored' : 'Library data reset');
+  }, [activeTenant, session, showToast]);
+
+  // --- Super Admin Multi-Tenant Actions ---
+  const openSaasModal = useCallback((payload) => setSaasModal(payload), []);
+  const closeSaasModal = useCallback(() => setSaasModal(null), []);
+
+  const impersonateTenant = useCallback(
+    (tenantId) => {
+      const target = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!target) return;
+      const tState = loadTenantState(target);
+      const impSess = { role: 'admin', tenantId: target.id, impersonating: true };
+      setActiveTenantId(target.id);
+      setSession(impSess);
+      setState({ ...tState, sess: impSess });
+      setViewState('dash');
+      setPick(null);
+      showToast(`Viewing ${target.name} as Main Admin`);
+    },
+    [saasRegistry.tenants, showToast]
+  );
+
+  const exitImpersonation = useCallback(() => {
+    const saSess = { role: 'superadmin' };
+    setSession(saSess);
+    setState((prev) => ({ ...prev, sess: saSess }));
+    setViewState('sa_libs');
+    setPick(null);
+    setModal(null);
+    setSaasVersion((v) => v + 1);
+    showToast('Returned to Super Admin panel');
   }, [showToast]);
+
+  const createTenant = useCallback(
+    ({
+      name,
+      ownerName,
+      phone,
+      email,
+      city,
+      adminUsername,
+      adminPw,
+      studentPrefix,
+      planId,
+      monthlyFee,
+      maxSeats,
+      maxStudents,
+      status = 'active',
+      days = 30,
+      seatCount = 24,
+      notes = '',
+      recordPayment = false,
+      payMode = 'UPI',
+    }) => {
+      const cleanName = String(name || '').trim();
+      const cleanUser = String(adminUsername || '').trim().toLowerCase();
+      const cleanPw = String(adminPw || '').trim();
+      const cleanPhone = String(phone || '').trim();
+      if (!cleanName) {
+        showToast('Enter library name');
+        return null;
+      }
+      if (!cleanUser || cleanUser.length < 3) {
+        showToast('Admin username must be at least 3 characters');
+        return null;
+      }
+      if (cleanPw.length < 4) {
+        showToast('Admin password must be at least 4 characters');
+        return null;
+      }
+      if (cleanUser === String(saasRegistry.superAdmin?.username || 'superadmin').toLowerCase()) {
+        showToast('That username is reserved for Main Admin');
+        return null;
+      }
+      if (
+        saasRegistry.tenants.some(
+          (t) => String(t.adminUsername || '').toLowerCase() === cleanUser
+        )
+      ) {
+        showToast('Admin username is already used by another library');
+        return null;
+      }
+
+      const plan = getSaasPlan(saasRegistry.saasPlans, planId);
+      const id = `lib_${slugify(cleanName)}_${Math.random().toString(36).slice(2, 6)}`;
+      const prefix = makePrefix(studentPrefix || cleanName);
+      const durationDays = Math.max(1, Number(days) || plan.days || 30);
+      const resolvedFee =
+        monthlyFee !== undefined && monthlyFee !== ''
+          ? Math.max(0, Number(monthlyFee) || 0)
+          : Number(plan.price) || 0;
+      const resolvedMaxSeats =
+        maxSeats !== undefined && maxSeats !== ''
+          ? Math.max(1, Number(maxSeats) || 40)
+          : Number(plan.maxSeats) || 40;
+      const resolvedMaxStudents =
+        maxStudents !== undefined && maxStudents !== ''
+          ? Math.max(1, Number(maxStudents) || 100)
+          : Number(plan.maxStudents) || 100;
+      const newTenant = {
+        id,
+        name: cleanName,
+        slug: slugify(cleanName),
+        ownerName: String(ownerName || '').trim() || 'Library Owner',
+        phone: cleanPhone,
+        email: String(email || '').trim(),
+        city: String(city || '').trim(),
+        adminUsername: cleanUser,
+        adminPw: cleanPw,
+        studentPrefix: prefix,
+        planId: plan.id,
+        monthlyFee: resolvedFee,
+        maxSeats: resolvedMaxSeats,
+        maxStudents: resolvedMaxStudents,
+        status,
+        createdAt: today(),
+        expiresAt: addDays(today(), durationDays),
+        isPrimary: false,
+        notes: String(notes || '').trim(),
+      };
+
+      const blankData = createBlankTenantData(newTenant, Math.min(seatCount || 24, newTenant.maxSeats));
+      saveTenantState(newTenant.id, blankData);
+
+      setSaasRegistry((prev) => {
+        const nextPayments = [...(prev.saasPayments || [])];
+        let nextSpid = prev.spid || 1;
+        if (recordPayment && resolvedFee > 0) {
+          nextPayments.unshift({
+            id: nextSpid++,
+            tenantId: newTenant.id,
+            tenantName: newTenant.name,
+            planName: plan.name,
+            amt: resolvedFee,
+            days: durationDays,
+            date: today(),
+            mode: payMode,
+            note: 'Initial onboarding payment',
+          });
+        }
+        return {
+          ...prev,
+          tenants: [newTenant, ...prev.tenants],
+          saasPayments: nextPayments,
+          spid: nextSpid,
+        };
+      });
+      setSaasVersion((v) => v + 1);
+      showToast(`${newTenant.name} created successfully`);
+
+      // Automatically send onboarding email to library owner if email is provided
+      if (newTenant.email && newTenant.email.includes('@')) {
+        setTenantEmailStatus({
+          tenantId: newTenant.id,
+          status: 'sending',
+          to: newTenant.email,
+          message: `Sending plan & login details to ${newTenant.email}...`,
+        });
+        sendTenantWelcomeEmail({
+          tenant: newTenant,
+          plan,
+          durationDays,
+          platformName: saasRegistry.platformName || 'Library ERP',
+          supportPhone: saasRegistry.supportPhone || '',
+          supportEmail: saasRegistry.superAdmin?.email || '',
+          portalUrl: window.location.origin,
+        }).then((res) => {
+          if (res.ok) {
+            setTenantEmailStatus({
+              tenantId: newTenant.id,
+              status: 'sent',
+              to: res.to || newTenant.email,
+              message: `Plan, features & credentials emailed to ${res.to || newTenant.email}`,
+            });
+            showToast(`Onboarding email sent to ${res.to || newTenant.email}`);
+          } else {
+            setTenantEmailStatus({
+              tenantId: newTenant.id,
+              status: 'error',
+              to: newTenant.email,
+              message: res.error || 'Could not send onboarding email.',
+            });
+            showToast(res.error || 'Could not send onboarding email.');
+          }
+        });
+      }
+
+      return newTenant;
+    },
+    [saasRegistry, showToast]
+  );
+
+  const resendTenantWelcomeEmail = useCallback(
+    async (tenantId) => {
+      const t = saasRegistry.tenants.find((x) => x.id === tenantId);
+      if (!t || !t.email || !t.email.includes('@')) {
+        showToast('No valid email address found for this library.');
+        return;
+      }
+      const plan = getSaasPlan(saasRegistry.saasPlans, t.planId);
+      const durationDays =
+        t.createdAt && t.expiresAt
+          ? Math.max(1, diffDays(t.expiresAt) - diffDays(t.createdAt))
+          : plan.days || 30;
+      setTenantEmailStatus({
+        tenantId: t.id,
+        status: 'sending',
+        to: t.email,
+        message: `Sending plan & login details to ${t.email}...`,
+      });
+      const res = await sendTenantWelcomeEmail({
+        tenant: t,
+        plan,
+        durationDays,
+        platformName: saasRegistry.platformName || 'Library ERP',
+        supportPhone: saasRegistry.supportPhone || '',
+        supportEmail: saasRegistry.superAdmin?.email || '',
+        portalUrl: window.location.origin,
+      });
+      if (res.ok) {
+        setTenantEmailStatus({
+          tenantId: t.id,
+          status: 'sent',
+          to: res.to || t.email,
+          message: `Plan, features & credentials emailed to ${res.to || t.email}`,
+        });
+        showToast(`Onboarding email sent to ${res.to || t.email}`);
+      } else {
+        setTenantEmailStatus({
+          tenantId: t.id,
+          status: 'error',
+          to: t.email,
+          message: res.error || 'Could not send onboarding email.',
+        });
+        showToast(res.error || 'Could not send onboarding email.');
+      }
+    },
+    [saasRegistry, showToast]
+  );
+
+  const updateTenant = useCallback(
+    (tenantId, updates) => {
+      const existing = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!existing) return false;
+      const nextUser =
+        updates.adminUsername !== undefined
+          ? String(updates.adminUsername).trim().toLowerCase()
+          : existing.adminUsername;
+      if (
+        nextUser === String(saasRegistry.superAdmin?.username || 'superadmin').toLowerCase() ||
+        saasRegistry.tenants.some(
+          (t) => t.id !== tenantId && String(t.adminUsername || '').toLowerCase() === nextUser
+        )
+      ) {
+        showToast('That admin username is already taken');
+        return false;
+      }
+
+      const plan = updates.planId
+        ? getSaasPlan(saasRegistry.saasPlans, updates.planId)
+        : null;
+
+      const updated = {
+        ...existing,
+        ...updates,
+        adminUsername: nextUser,
+        studentPrefix: updates.studentPrefix
+          ? makePrefix(updates.studentPrefix)
+          : existing.studentPrefix,
+        ...(plan && updates.applyPlanDefaults
+          ? {
+              planId: plan.id,
+              monthlyFee: Number(updates.monthlyFee ?? plan.price),
+              maxSeats: Number(updates.maxSeats ?? plan.maxSeats),
+              maxStudents: Number(updates.maxStudents ?? plan.maxStudents),
+            }
+          : {}),
+      };
+      delete updated.applyPlanDefaults;
+
+      setSaasRegistry((prev) => ({
+        ...prev,
+        tenants: prev.tenants.map((t) => (t.id === tenantId ? updated : t)),
+      }));
+
+      // Sync admin password to tenant's isolated store immediately
+      if (updates.adminPw && updates.adminPw !== existing.adminPw) {
+        const tData = loadTenantState(updated);
+        saveTenantState(tenantId, { ...tData, adminPw: updates.adminPw });
+        if (activeTenantId === tenantId) {
+          setState((prev) => ({ ...prev, adminPw: updates.adminPw }));
+        }
+      }
+
+      setSaasVersion((v) => v + 1);
+      showToast(`Updated ${updated.name}`);
+      return true;
+    },
+    [saasRegistry, activeTenantId, showToast]
+  );
+
+  const renewTenant = useCallback(
+    (tenantId, days = 30, amt = null, mode = 'UPI', note = 'Subscription renewal') => {
+      const target = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!target) return false;
+      const addD = Math.max(1, Number(days) || 30);
+      const baseDate =
+        target.expiresAt && diffDays(target.expiresAt) >= 0 ? target.expiresAt : today();
+      const nextExpiry = addDays(baseDate, addD);
+      const fee = amt !== null ? Number(amt) : Number(target.monthlyFee) || 0;
+      const plan = getSaasPlan(saasRegistry.saasPlans, target.planId);
+
+      setSaasRegistry((prev) => ({
+        ...prev,
+        tenants: prev.tenants.map((t) =>
+          t.id === tenantId ? { ...t, status: 'active', expiresAt: nextExpiry } : t
+        ),
+        saasPayments:
+          fee > 0
+            ? [
+                {
+                  id: prev.spid || 1,
+                  tenantId: target.id,
+                  tenantName: target.name,
+                  planName: plan.name,
+                  amt: fee,
+                  days: addD,
+                  date: today(),
+                  mode,
+                  note,
+                },
+                ...(prev.saasPayments || []),
+              ]
+            : prev.saasPayments || [],
+        spid: fee > 0 ? (prev.spid || 1) + 1 : prev.spid || 1,
+      }));
+      setSaasVersion((v) => v + 1);
+      showToast(`${target.name} renewed till ${nextExpiry}`);
+      return true;
+    },
+    [saasRegistry, showToast]
+  );
+
+  const toggleTenantStatus = useCallback(
+    (tenantId) => {
+      const target = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!target) return;
+      const nextStatus = target.status === 'suspended' ? 'active' : 'suspended';
+      setSaasRegistry((prev) => ({
+        ...prev,
+        tenants: prev.tenants.map((t) =>
+          t.id === tenantId ? { ...t, status: nextStatus } : t
+        ),
+      }));
+      setSaasVersion((v) => v + 1);
+      showToast(
+        nextStatus === 'suspended'
+          ? `${target.name} admin blocked (students keep working)`
+          : `${target.name} admin unblocked`
+      );
+    },
+    [saasRegistry.tenants, showToast]
+  );
+
+  const deleteTenant = useCallback(
+    (tenantId) => {
+      const target = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!target) return;
+      deleteTenantStorage(tenantId);
+      setSaasRegistry((prev) => ({
+        ...prev,
+        tenants: prev.tenants.filter((t) => t.id !== tenantId),
+      }));
+      if (activeTenantId === tenantId) {
+        setActiveTenantId(saasRegistry.tenants.find((t) => t.id !== tenantId)?.id || null);
+      }
+      setSaasVersion((v) => v + 1);
+      showToast(`${target.name} removed`);
+    },
+    [saasRegistry.tenants, activeTenantId, showToast]
+  );
+
+  const addSaasPlan = useCallback(
+    ({ name, price, days, maxSeats, maxStudents, tagline }) => {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        showToast('Enter plan name');
+        return false;
+      }
+      const id = `${slugify(cleanName)}_${Math.random().toString(36).slice(2, 5)}`;
+      const newPlan = {
+        id,
+        name: cleanName,
+        price: Math.max(0, Number(price) || 0),
+        days: Math.max(1, Number(days) || 30),
+        maxSeats: Math.max(1, Number(maxSeats) || 40),
+        maxStudents: Math.max(1, Number(maxStudents) || 100),
+        tagline: String(tagline || '').trim(),
+      };
+      setSaasRegistry((prev) => ({
+        ...prev,
+        saasPlans: [...prev.saasPlans, newPlan],
+      }));
+      showToast(`SaaS plan "${cleanName}" added`);
+      return true;
+    },
+    [showToast]
+  );
+
+  const updateSaasPlan = useCallback(
+    (planId, updates) => {
+      setSaasRegistry((prev) => ({
+        ...prev,
+        saasPlans: prev.saasPlans.map((p) =>
+          p.id === planId
+            ? {
+                ...p,
+                ...updates,
+                price: Math.max(0, Number(updates.price ?? p.price) || 0),
+                days: Math.max(1, Number(updates.days ?? p.days) || 30),
+                maxSeats: Math.max(1, Number(updates.maxSeats ?? p.maxSeats) || 40),
+                maxStudents: Math.max(1, Number(updates.maxStudents ?? p.maxStudents) || 100),
+              }
+            : p
+        ),
+      }));
+      showToast('SaaS plan updated');
+      return true;
+    },
+    [showToast]
+  );
+
+  const deleteSaasPlan = useCallback(
+    (planId) => {
+      if (saasRegistry.tenants.some((t) => t.planId === planId)) {
+        showToast('Cannot delete a plan currently used by a library');
+        return false;
+      }
+      if (saasRegistry.saasPlans.length <= 1) {
+        showToast('Keep at least one SaaS plan');
+        return false;
+      }
+      setSaasRegistry((prev) => ({
+        ...prev,
+        saasPlans: prev.saasPlans.filter((p) => p.id !== planId),
+      }));
+      showToast('SaaS plan deleted');
+      return true;
+    },
+    [saasRegistry.tenants, saasRegistry.saasPlans.length, showToast]
+  );
+
+  const addSaasPayment = useCallback(
+    ({ tenantId, amt, mode = 'UPI', days = 30, note = '', extendExpiry = false }) => {
+      const target = saasRegistry.tenants.find((t) => t.id === tenantId);
+      if (!target) {
+        showToast('Select a library');
+        return false;
+      }
+      const amount = Number(amt) || 0;
+      if (amount <= 0) {
+        showToast('Enter a valid amount');
+        return false;
+      }
+      if (extendExpiry) {
+        return renewTenant(tenantId, days, amount, mode, note || 'Subscription payment');
+      }
+      const plan = getSaasPlan(saasRegistry.saasPlans, target.planId);
+      setSaasRegistry((prev) => ({
+        ...prev,
+        saasPayments: [
+          {
+            id: prev.spid || 1,
+            tenantId: target.id,
+            tenantName: target.name,
+            planName: plan.name,
+            amt: amount,
+            days: Number(days) || 30,
+            date: today(),
+            mode,
+            note: String(note || '').trim() || 'SaaS fee payment',
+          },
+          ...(prev.saasPayments || []),
+        ],
+        spid: (prev.spid || 1) + 1,
+      }));
+      showToast('SaaS payment recorded');
+      return true;
+    },
+    [saasRegistry, renewTenant, showToast]
+  );
+
+  const deleteSaasPayment = useCallback(
+    (payId) => {
+      setSaasRegistry((prev) => ({
+        ...prev,
+        saasPayments: (prev.saasPayments || []).filter((p) => p.id !== payId),
+      }));
+      showToast('Payment entry removed');
+    },
+    [showToast]
+  );
+
+  const updatePlatformSettings = useCallback(
+    ({ platformName, supportPhone, superUsername, superPw, superName, superEmail }) => {
+      const cleanUser = String(superUsername || '').trim().toLowerCase();
+      const cleanPw = String(superPw || '').trim();
+      if (cleanUser.length < 3) {
+        showToast('Username must be at least 3 characters');
+        return false;
+      }
+      if (cleanPw.length < 4) {
+        showToast('Password must be at least 4 characters');
+        return false;
+      }
+      if (
+        saasRegistry.tenants.some(
+          (t) => String(t.adminUsername || '').toLowerCase() === cleanUser
+        )
+      ) {
+        showToast('Username conflicts with an existing library admin');
+        return false;
+      }
+      setSaasRegistry((prev) => ({
+        ...prev,
+        platformName: String(platformName || 'Library ERP').trim() || 'Library ERP',
+        supportPhone: String(supportPhone || '').trim(),
+        superAdmin: {
+          ...prev.superAdmin,
+          name: String(superName ?? prev.superAdmin?.name ?? 'Main Admin').trim() || 'Main Admin',
+          email: String(superEmail ?? prev.superAdmin?.email ?? '').trim(),
+          username: cleanUser,
+          pw: cleanPw,
+        },
+      }));
+      showToast('Profile updated');
+      return true;
+    },
+    [saasRegistry.tenants, showToast]
+  );
 
   const openReceipt = useCallback((payId, withCreds = false) => {
     setModal({ type: 'receipt', payId, withCreds });
@@ -220,7 +930,8 @@ export function LibraryProvider({ children }) {
       const text = buildFormattedLoginText(
         stu,
         p?.name || 'Membership Plan',
-        window.location.origin
+        window.location.origin,
+        activeTenant
       );
       window.open(
         `https://wa.me/91${stu.phone}?text=${encodeURIComponent(text)}`,
@@ -228,7 +939,7 @@ export function LibraryProvider({ children }) {
         'noopener,noreferrer'
       );
     },
-    [state.students, state.plans, showToast]
+    [state.students, state.plans, activeTenant, showToast]
   );
 
   const openRegisterModal = useCallback(() => {
@@ -294,13 +1005,19 @@ export function LibraryProvider({ children }) {
         showToast('This mobile number is already registered');
         return;
       }
+      if (activeTenant?.maxStudents && state.students.length >= activeTenant.maxStudents) {
+        showToast(
+          `Student limit (${activeTenant.maxStudents}) reached for your ${activeTenant.planId} plan. Upgrade with Main Admin.`
+        );
+        return;
+      }
       const p = getPlan(state.plans, planId);
       const st = startDate || today();
       const newId = state.sid;
       const payId = state.nid;
       const newStudent = {
         id: newId,
-        uid: uid(newId),
+        uid: uid(newId, activeTenant?.studentPrefix || 'LIB'),
         pw,
         name: n,
         phone: ph,
@@ -334,8 +1051,87 @@ export function LibraryProvider({ children }) {
       }));
       setGeneratedPw(rp());
       setModal({ type: 'receipt', payId, withCreds: true });
+
+      // Automatically send welcome email + credentials + PDF receipt via SMTP mail server
+      setWelcomeEmailStatus({
+        payId,
+        status: 'sending',
+        to: newStudent.email,
+        message: `Sending email & PDF receipt to ${newStudent.email}...`,
+      });
+      sendWelcomeStudentEmail({
+        student: newStudent,
+        pay: newPay,
+        plan: p,
+        tenant: activeTenant,
+        portalUrl: window.location.origin,
+      }).then((res) => {
+        if (res.ok) {
+          setWelcomeEmailStatus({
+            payId,
+            status: 'sent',
+            to: res.to || newStudent.email,
+            message: `Welcome email & receipt sent to ${res.to || newStudent.email}`,
+          });
+          showToast(`Welcome email & PDF receipt sent to ${res.to || newStudent.email}`);
+        } else {
+          setWelcomeEmailStatus({
+            payId,
+            status: 'error',
+            to: newStudent.email,
+            message: res.error || 'Email could not be sent.',
+          });
+          showToast(res.error || 'Email could not be sent.');
+        }
+      });
     },
-    [state.students, state.plans, state.sid, state.nid, showToast]
+    [state.students, state.plans, state.sid, state.nid, activeTenant, showToast]
+  );
+
+  const resendWelcomeEmail = useCallback(
+    async (payId) => {
+      const pay = state.pays.find((x) => x.id === payId);
+      if (!pay) return;
+      const stu = state.students.find((s) => s.id === pay.sid);
+      if (!stu || !stu.email) {
+        showToast('No email address found for this student.');
+        return;
+      }
+      const pl =
+        state.plans.find((x) => x.name === pay.plan) ||
+        getPlan(state.plans, stu.plan);
+      setWelcomeEmailStatus({
+        payId,
+        status: 'sending',
+        to: stu.email,
+        message: `Sending email & PDF receipt to ${stu.email}...`,
+      });
+      const res = await sendWelcomeStudentEmail({
+        student: stu,
+        pay,
+        plan: pl,
+        tenant: activeTenant,
+        portalUrl: window.location.origin,
+      });
+      if (res.ok) {
+        setWelcomeEmailStatus({
+          payId,
+          status: 'sent',
+          to: res.to || stu.email,
+          message: `Welcome email & receipt sent to ${res.to || stu.email}`,
+        });
+        showToast(`Email & PDF receipt sent to ${res.to || stu.email}`);
+      } else {
+        setWelcomeEmailStatus({
+          payId,
+          status: 'error',
+          to: stu.email,
+          message: res.error || 'Email could not be sent.',
+        });
+        showToast(res.error || 'Email could not be sent.');
+      }
+    },
+    [state.pays, state.students, state.plans, activeTenant, showToast]
   );
 
   const renewStudent = useCallback(
@@ -478,6 +1274,12 @@ export function LibraryProvider({ children }) {
         showToast('Enter between 1 and 250 seats');
         return false;
       }
+      if (activeTenant?.maxSeats && count > activeTenant.maxSeats) {
+        showToast(
+          `Your plan allows up to ${activeTenant.maxSeats} seats. Contact Main Admin to upgrade.`
+        );
+        return false;
+      }
 
       const nextSeats = generateSeats(count, perRow);
       const removedOccupied = state.students
@@ -502,7 +1304,7 @@ export function LibraryProvider({ children }) {
       showToast(`Updated library to ${nextSeats.length} seats & QR codes`);
       return true;
     },
-    [state.students, state.att, showToast]
+    [state.students, state.att, activeTenant, showToast]
   );
 
   const regenerateQrSecret = useCallback(() => {
@@ -557,14 +1359,15 @@ export function LibraryProvider({ children }) {
           showToast(msg);
           return { ok: false, message: msg };
         }
+        const now = Date.now();
         const checkedOutSeat = state.att[openIdx].seat;
         setState((prev) => ({
           ...prev,
-          att: prev.att.map((x, idx) => (idx === openIdx ? { ...x, out: Date.now() } : x)),
+          att: prev.att.map((x, idx) => (idx === openIdx ? { ...x, out: now } : x)),
         }));
         const msg = `Checked out from seat ${checkedOutSeat}. See you soon!`;
         showToast(msg);
-        return { ok: true, action: 'out', seat: checkedOutSeat, message: msg };
+        return { ok: true, action: 'out', seat: checkedOutSeat, timestamp: now, message: msg };
       }
 
       if (openIdx !== -1) {
@@ -593,14 +1396,15 @@ export function LibraryProvider({ children }) {
         f = 'entered outside ' + sh.n + ' shift';
       }
 
+      const now = Date.now();
       setState((prev) => ({
         ...prev,
-        att: [...prev.att, { sid: s.id, seat: targetSeat, in: Date.now(), out: null, flag: f }],
+        att: [...prev.att, { sid: s.id, seat: targetSeat, in: now, out: null, flag: f }],
       }));
       const msg =
         'Checked in on seat ' + targetSeat + (f ? ' (admin will be notified)' : '');
       showToast(msg);
-      return { ok: true, action: 'in', seat: targetSeat, message: msg };
+      return { ok: true, action: 'in', seat: targetSeat, timestamp: now, message: msg };
     },
     [currentStudent, state.qrSecret, state.seats, state.att, state.plans, getHour, showToast]
   );
@@ -794,12 +1598,13 @@ export function LibraryProvider({ children }) {
   );
 
   const replyComplaint = useCallback(
-    (id, replyText, resolve) => {
+    (id, replyText, resolve, sender = 'admin') => {
       const r = String(replyText || '').trim();
       if (!r && !resolve) {
         showToast('Type a message to send');
         return false;
       }
+      const who = sender === 'student' ? 'student' : 'admin';
       setState((prev) => ({
         ...prev,
         comps: prev.comps.map((c) => {
@@ -808,11 +1613,11 @@ export function LibraryProvider({ children }) {
             c.replies ||
             (c.reply ? [{ sender: 'admin', text: c.reply, time: c.date }] : []);
           const nextReplies = r
-            ? [...prevReplies, { sender: 'admin', text: r, time: tm(Date.now()) }]
+            ? [...prevReplies, { sender: who, text: r, time: tm(Date.now()) }]
             : prevReplies;
           return {
             ...c,
-            reply: r ? r : c.reply,
+            reply: who === 'admin' && r ? r : c.reply,
             replies: nextReplies,
             status: resolve ? 'Resolved' : c.status,
             resolvedAt: resolve ? c.resolvedAt || Date.now() : c.resolvedAt,
@@ -909,7 +1714,7 @@ export function LibraryProvider({ children }) {
         eid: (prev.eid || 1) + 1,
       }));
       setModal(null);
-      showToast('Enquiry added');
+      showToast('Follow up added');
       return true;
     },
     [state.eid, showToast]
@@ -921,7 +1726,7 @@ export function LibraryProvider({ children }) {
         ...prev,
         enquiries: (prev.enquiries || []).filter((e) => e.id !== enqId),
       }));
-      showToast('Enquiry removed');
+      showToast('Follow up removed');
     },
     [showToast]
   );
@@ -1061,6 +1866,8 @@ export function LibraryProvider({ children }) {
     openEnquiryModal,
     openProfileModal,
     addStudent,
+    resendWelcomeEmail,
+    welcomeEmailStatus,
     renewStudent,
     giveAddon,
     adminCheckInOut,
@@ -1084,6 +1891,28 @@ export function LibraryProvider({ children }) {
     markAllNotificationsRead,
     clearReadNotifications,
     getAlerts,
+    // Multi-tenant SaaS API
+    saasRegistry,
+    activeTenant,
+    saasModal,
+    saasVersion,
+    openSaasModal,
+    closeSaasModal,
+    impersonateTenant,
+    exitImpersonation,
+    createTenant,
+    resendTenantWelcomeEmail,
+    tenantEmailStatus,
+    updateTenant,
+    renewTenant,
+    toggleTenantStatus,
+    deleteTenant,
+    addSaasPlan,
+    updateSaasPlan,
+    deleteSaasPlan,
+    addSaasPayment,
+    deleteSaasPayment,
+    updatePlatformSettings,
   };
 
   return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;

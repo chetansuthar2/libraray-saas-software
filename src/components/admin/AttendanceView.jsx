@@ -8,12 +8,12 @@ const PAGE_SIZE = 8;
 
 export function AttendanceView() {
   const { state, adminCheckInOut } = useLibrary();
+  const todayStr = today();
   const [query, setQuery] = useState('');
-  const [dateFilter, setDateFilter] = useState('');
+  const [dateFilter, setDateFilter] = useState(todayStr);
   const [page, setPage] = useState(1);
 
   const ins = state.att.filter((x) => !x.out);
-  const todayStr = today();
   const todayEntries = state.att.filter((x) => fmt(x.in) === todayStr).length;
   const totalSeats = state.seats.length || 1;
   const occPct = Math.round((ins.length / totalSeats) * 100);
@@ -22,15 +22,20 @@ export function AttendanceView() {
   const filteredLogs = useMemo(() => {
     return state.att
       .slice()
-      .reverse()
       .filter((x) => {
         const s = state.students.find((q) => q.id === x.sid);
         const searchStr = `${s?.name || ''} ${s?.uid || ''} ${x.seat}`.toLowerCase();
         const matchesSearch = !qLower || searchStr.includes(qLower);
-        const matchesDate = !dateFilter || fmt(x.in) === dateFilter;
+        const matchesDate = fmt(x.in) === (dateFilter || todayStr);
         return matchesSearch && matchesDate;
+      })
+      .sort((a, b) => {
+        // Show currently inside students at the top, then latest entry first
+        if (!a.out && b.out) return -1;
+        if (a.out && !b.out) return 1;
+        return (b.in || 0) - (a.in || 0);
       });
-  }, [state.att, state.students, qLower, dateFilter]);
+  }, [state.att, state.students, qLower, dateFilter, todayStr]);
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -88,56 +93,12 @@ export function AttendanceView() {
       <div className="card">
         <div className="card-head">
           <div>
-            <h2>Inside now</h2>
-            <div className="att-sub">Active students checked in by scanning Seat QR</div>
-          </div>
-          <span className="count-pill">{ins.length} active</span>
-        </div>
-
-        {ins.length > 0 ? (
-          <div className="att-live-grid">
-            {ins.map((x, idx) => {
-              const s = state.students.find((q) => q.id === x.sid);
-              if (!s) return null;
-              return (
-                <div className="att-live-card" key={`${x.sid}-${idx}`}>
-                  <div className="att-live-top">
-                    <Avatar person={s} />
-                    <div className="att-live-info">
-                      <b>{s.name}</b>
-                      <small>
-                        Seat {x.seat} · since {tm(x.in)}
-                      </small>
-                    </div>
-                  </div>
-                  <div className="att-live-foot">
-                    {x.flag ? (
-                      <span className="tag am">{x.flag}</span>
-                    ) : (
-                      <span className="tag gn">On shift</span>
-                    )}
-                    <button
-                      type="button"
-                      className="b s sm"
-                      onClick={() => adminCheckInOut('out', s.phone, x.seat)}
-                    >
-                      Check out
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="empty">Nobody is inside right now.</div>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="card-head">
-          <div>
             <h2>Attendance log</h2>
-            <div className="att-sub">History of all Seat QR check-ins and check-outs</div>
+            <div className="att-sub">
+              {dateFilter === todayStr
+                ? `Showing today's Seat QR check-ins (${todayStr})`
+                : `Showing Seat QR check-ins for ${dateFilter}`}
+            </div>
           </div>
           <span className="count-pill">{filteredLogs.length} records</span>
         </div>
@@ -159,27 +120,28 @@ export function AttendanceView() {
               type="date"
               value={dateFilter}
               onChange={(e) => {
-                setDateFilter(e.target.value);
+                setDateFilter(e.target.value || todayStr);
                 setPage(1);
               }}
             />
-            {(dateFilter || query) && (
+            {(dateFilter !== todayStr || query) && (
               <button
                 type="button"
                 className="b s"
                 onClick={() => {
                   setQuery('');
-                  setDateFilter('');
+                  setDateFilter(todayStr);
                   setPage(1);
                 }}
               >
-                Clear
+                Today
               </button>
             )}
           </div>
         </div>
 
-        <div className="tw">
+        {/* Desktop Table */}
+        <div className="tw att-desk-only">
           <table>
             <thead>
               <tr>
@@ -189,6 +151,7 @@ export function AttendanceView() {
                 <th>Entry</th>
                 <th>Exit</th>
                 <th>Shift</th>
+                <th style={{ textAlign: 'right' }}>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -215,24 +178,106 @@ export function AttendanceView() {
                         {x.out ? (
                           tm(x.out)
                         ) : (
-                          <span className="tag gn">Inside</span>
+                          <div className="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+                            <span className="tag gn">Inside</span>
+                            {x.flag && <span className="tag am">{x.flag}</span>}
+                          </div>
                         )}
                       </td>
                       <td>
                         <span className="stu-slot-pill">{shiftText(s)}</span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {!x.out && s ? (
+                          <button
+                            type="button"
+                            className="b s sm"
+                            onClick={() => adminCheckInOut('out', s.phone, x.seat)}
+                          >
+                            Check out
+                          </button>
+                        ) : (
+                          <span className="mu">—</span>
+                        )}
                       </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={6} className="empty">
-                    No attendance records found.
+                  <td colSpan={7} className="empty">
+                    No attendance records found for {dateFilter}.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile App-Style Attendance Cards */}
+        <div className="att-mob-cards">
+          {pagedLogs.length > 0 ? (
+            pagedLogs.map((x, idx) => {
+              const s = state.students.find((q) => q.id === x.sid);
+              return (
+                <div className="stu-mcard" key={`m-${x.sid}-${x.in}-${idx}`}>
+                  <div className="stu-mcard-top">
+                    <div className="row" style={{ flexWrap: 'nowrap', gap: '10px', minWidth: 0 }}>
+                      {s && <Avatar person={s} />}
+                      <div style={{ minWidth: 0 }}>
+                        <b className="stu-mcard-name">{s ? s.name : '-'}</b>
+                        <small className="mu stu-mcard-meta">
+                          {s?.uid || '-'} · {fmt(x.in)}
+                        </small>
+                      </div>
+                    </div>
+                    <span className="count-pill" style={{ flexShrink: 0 }}>
+                      Seat {x.seat}
+                    </span>
+                  </div>
+
+                  <div className="att-mcard-times">
+                    <div>
+                      <small className="mu">Entry</small>
+                      <b>{tm(x.in)}</b>
+                    </div>
+                    <span className="att-arrow">→</span>
+                    <div>
+                      <small className="mu">Exit</small>
+                      {x.out ? (
+                        <b>{tm(x.out)}</b>
+                      ) : (
+                        <span className="tag gn">Inside</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="stu-mcard-foot">
+                    <span className="stu-slot-pill">{shiftText(s)}</span>
+                    {!x.out && s ? (
+                      <button
+                        type="button"
+                        className="b s sm"
+                        onClick={() => adminCheckInOut('out', s.phone, x.seat)}
+                      >
+                        Check out
+                      </button>
+                    ) : x.flag ? (
+                      <span className="tag am">{x.flag}</span>
+                    ) : (
+                      <span className="tag">Done</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="att-empty-box">
+              <NavIcon name="clock" />
+              <b>No attendance for {dateFilter === todayStr ? 'today' : dateFilter}</b>
+              <small className="mu">Pick another date above to view past check-ins.</small>
+            </div>
+          )}
         </div>
 
         {filteredLogs.length > PAGE_SIZE && (

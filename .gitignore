@@ -3,6 +3,7 @@ dist/
 .vite/
 .env
 .env.local
+server/smtp-config.json
 *.log
 .DS_Store
 Thumbs.db

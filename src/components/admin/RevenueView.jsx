@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { getLast6Months, inr } from '../../utils/library';
-import { exportMonthlyRevenueExcel } from '../../utils/exportExcel';
-import { DownloadIcon } from '../common/Icons';
 
 const formatMonthShort = (ym) => {
   const [y, m] = ym.split('-');
@@ -27,7 +25,7 @@ const formatCompactInr = (amt) => {
 };
 
 export function RevenueView() {
-  const { state, showToast } = useLibrary();
+  const { state } = useLibrary();
   const mo = getLast6Months();
   const [selectedMonth, setSelectedMonth] = useState(mo[5]);
 
@@ -82,18 +80,6 @@ export function RevenueView() {
     return Object.entries(map).sort((a, b) => b[1].amt - a[1].amt);
   };
 
-  const handleExportExcel = () => {
-    exportMonthlyRevenueExcel({
-      monthLabel: isAll ? 'All-Months' : selectedMonth,
-      monthPays: activePays,
-      allPays: state.pays,
-      students: state.students,
-      plans: state.plans,
-      monthsList: mo,
-    });
-    showToast(`Exported ${formatMonthLong(selectedMonth)} to Excel (.xlsx)`);
-  };
-
   const renderBreakdownList = (entries, variant = 'ac') => {
     if (entries.length === 0) {
       return <div className="empty">No payments recorded.</div>;
@@ -135,9 +121,9 @@ export function RevenueView() {
 
   return (
     <>
-      <div className="bar2" style={{ justifyContent: 'space-between' }}>
-        <div className="row">
-          <div className="tool-group" style={{ padding: '4px 10px', height: '40px' }}>
+      <div className="bar2 rev-toolbar">
+        <div className="row rev-toolbar-left">
+          <div className="tool-group rev-month-grp">
             <span>Month</span>
             <input
               type="month"
@@ -163,11 +149,6 @@ export function RevenueView() {
             All months
           </button>
         </div>
-
-        <button type="button" className="b" onClick={handleExportExcel}>
-          <DownloadIcon />
-          Export {isAll ? 'All' : formatMonthShort(selectedMonth)} Excel (.xlsx)
-        </button>
       </div>
 
       <div className="rev-kpis">

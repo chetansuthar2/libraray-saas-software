@@ -102,8 +102,8 @@ export function NotificationsView() {
         </button>
       </div>
 
-      <div className="bar2" style={{ justifyContent: 'space-between' }}>
-        <div className="srch" style={{ flex: '1 1 240px', maxWidth: '340px' }}>
+      <div className="bar2 notif-toolbar" style={{ justifyContent: 'space-between' }}>
+        <div className="srch notif-srch" style={{ flex: '1 1 240px', maxWidth: '340px' }}>
           <SearchIcon />
           <input
             placeholder="Search student or alert..."
@@ -115,7 +115,7 @@ export function NotificationsView() {
           />
         </div>
 
-        <div className="chips">
+        <div className="chips notif-chips">
           {[
             ['all', 'All', adminNotifs.length],
             ['unread', 'Unread', unreadCount],
@@ -135,7 +135,7 @@ export function NotificationsView() {
           ))}
         </div>
 
-        <div className="row">
+        <div className="row notif-actions">
           {unreadCount > 0 && (
             <button
               type="button"
@@ -154,7 +154,7 @@ export function NotificationsView() {
               Clear read
             </button>
           )}
-          <button type="button" className="b" onClick={() => setView('sett')}>
+          <button type="button" className="b notif-rules-btn" onClick={() => setView('sett')}>
             Manage Rules →
           </button>
         </div>
@@ -228,8 +228,19 @@ export function NotificationsView() {
             })}
           </div>
         ) : (
-          <div className="empty">
-            No admin expiry alerts right now. Alerts appear here 1 day before, on the day of, and 1 day after a plan expires.
+          <div className="att-empty-box notif-empty-box">
+            <div className="notif-empty-ic">
+              <BellIcon />
+            </div>
+            <b>No expiry alerts right now</b>
+            <small className="mu">
+              Alerts appear automatically when a student&apos;s membership approaches or passes expiry.
+            </small>
+            <div className="notif-empty-pills">
+              <span>1 day before</span>
+              <span>On expiry day</span>
+              <span>1 day after</span>
+            </div>
           </div>
         )}
 

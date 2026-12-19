@@ -93,8 +93,8 @@ export function StudentsView() {
         </button>
       </div>
 
-      <div className="bar2">
-        <div className="srch">
+      <div className="bar2 stu-toolbar">
+        <div className="srch stu-srch">
           <SearchIcon />
           <input
             id="sq"
@@ -103,7 +103,7 @@ export function StudentsView() {
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="chips">
+        <div className="chips stu-chips">
           {chips.map(([key, label]) => (
             <button
               key={key}
@@ -115,13 +115,14 @@ export function StudentsView() {
             </button>
           ))}
         </div>
-        <button type="button" className="b" onClick={openRegisterModal}>
+        <button type="button" className="b stu-reg-btn" onClick={openRegisterModal}>
           <NavIcon name="walk" /> Register student
         </button>
       </div>
 
-      <div className="card" style={{ padding: '16px 20px' }}>
-        <div className="tw">
+      <div className="card stu-list-card">
+        {/* Desktop Table */}
+        <div className="tw stu-desk-only">
           <table className="stu-table">
             <thead>
               <tr>
@@ -236,6 +237,71 @@ export function StudentsView() {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile App-Style Student Cards */}
+        <div className="stu-mob-cards">
+          {pagedStudents.length > 0 ? (
+            pagedStudents.map((s) => {
+              const isStuActive = diffDays(s.end) >= 0;
+              const p = getPlan(state.plans, s.plan) || {
+                name: 'Plan',
+                days: 30,
+                shift: 'full',
+              };
+              const addons = s.addons || [];
+              return (
+                <div key={s.id} className="stu-mcard">
+                  <div className="stu-mcard-top">
+                    <div className="row" style={{ flexWrap: 'nowrap', gap: '10px', minWidth: 0 }}>
+                      <Avatar person={s} />
+                      <div style={{ minWidth: 0 }}>
+                        <b className="stu-mcard-name">{s.name}</b>
+                        <small className="mu stu-mcard-meta">
+                          {s.uid} · {s.phone}
+                        </small>
+                      </div>
+                    </div>
+                    <span className={`tag ${isStuActive ? 'gn' : 'rd'}`} style={{ flexShrink: 0 }}>
+                      {isStuActive ? 'Active' : 'Expired'}
+                    </span>
+                  </div>
+
+                  <div className="stu-mcard-pills">
+                    <span className="stu-mcard-plan">{p.name}</span>
+                    <span className="stu-slot-pill">{compactSlot(s, p)}</span>
+                    {s.seat && <span className="count-pill">Seat {s.seat}</span>}
+                    {addons.map((a, idx) => {
+                      const active = isAddonActive(a);
+                      const addonName = getPlan(state.plans, a.plan)?.name || 'Facility';
+                      return (
+                        <span key={idx} className={`tag ${active ? 'am' : 'rd'}`}>
+                          {addonName}{a.unit ? ` #${a.unit}` : ''}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="stu-mcard-foot">
+                    <small className="mu">
+                      {isStuActive ? 'Valid till' : 'Expired'} <b>{s.end}</b>
+                    </small>
+                    <button
+                      type="button"
+                      className="b s sm"
+                      onClick={() => openProfileModal(s.id)}
+                    >
+                      <UserIcon /> Profile
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="empty" style={{ textAlign: 'center', padding: '20px 0' }}>
+              No students match your search.
+            </div>
+          )}
         </div>
 
         {filtered.length > 0 && (

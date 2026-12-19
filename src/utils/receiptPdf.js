@@ -102,11 +102,13 @@ function numberToIndianWords(num) {
   return `Rupees ${parts.join(' ').trim()} Only`;
 }
 
-export function buildFormattedLoginText(student, planName, portalUrl) {
+export function buildFormattedLoginText(student, planName, portalUrl, tenant = null) {
+  const libName = toCleanAscii(tenant?.name || 'Library ERP');
+  const ownerName = toCleanAscii(tenant?.ownerName || '');
   const lines = [
     `Hello ${student.name},`,
     ``,
-    `Welcome to Library ERP! Your student portal account is ready.`,
+    `Welcome to ${libName}! Your student portal account is ready.`,
     ``,
     `----------------------------------------`,
     `STUDENT LOGIN CREDENTIALS`,
@@ -127,20 +129,24 @@ export function buildFormattedLoginText(student, planName, portalUrl) {
     `Sign in to your student portal and scan any free seat QR code at the library to mark your Entry & Exit.`,
     ``,
     `Regards,`,
-    `Library ERP Administration`,
+    ownerName ? `${ownerName} (${libName})` : libName,
   ];
   return lines.join('\n');
 }
 
-export function buildFormattedReceiptEmail(pay, student) {
+export function buildFormattedReceiptEmail(pay, student, tenant = null) {
+  const libName = toCleanAscii(tenant?.name || 'Library ERP');
+  const ownerName = toCleanAscii(tenant?.ownerName || '');
   const lines = [
     `Hello ${pay.name},`,
     ``,
-    `Thank you for your payment. Here are your official receipt details:`,
+    `Thank you for your payment to ${libName}. Here are your official receipt details:`,
     ``,
     `----------------------------------------`,
     `OFFICIAL PAYMENT RECEIPT #${pay.id}`,
     `----------------------------------------`,
+    `Library      : ${libName}`,
+    ownerName ? `Owner        : ${ownerName}` : null,
     `Date         : ${pay.date}`,
     `Student Name : ${pay.name}`,
     `Student ID   : ${student?.uid || '-'}`,
@@ -155,15 +161,72 @@ export function buildFormattedReceiptEmail(pay, student) {
     student?.end ? `Plan Valid   : Till ${student.end}` : null,
     ``,
     `Regards,`,
-    `Library ERP Administration`,
+    ownerName ? `${ownerName} (${libName})` : libName,
   ].filter((l) => l !== null);
   return lines.join('\n');
 }
 
-export function buildReceiptPdfDoc(pay, student, plan) {
+function renderSignatureDataUrl(text) {
+  if (typeof document === 'undefined' || !text) return null;
+  try {
+    const canvas = document.createElement('canvas');
+    const width = 620;
+    const height = 160;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, width, height);
+
+    const cleanName = String(text).trim();
+    const fontSize = cleanName.length > 22 ? 62 : cleanName.length > 15 ? 74 : 88;
+
+    ctx.save();
+    // Slight natural upward slant like a real fountain-pen signature
+    ctx.translate(22, 102);
+    ctx.rotate(-0.045);
+
+    ctx.font = `italic ${fontSize}px "Great Vibes", "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive`;
+    ctx.fillStyle = '#10233d';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(cleanName, 0, 0, width - 60);
+
+    // Subtle ink flourish swoosh below signature
+    const textW = Math.min(ctx.measureText(cleanName).width, width - 80);
+    ctx.strokeStyle = 'rgba(16, 35, 61, 0.72)';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(4, 14);
+    ctx.quadraticCurveTo(textW * 0.45, 2, textW * 0.96, 10);
+    ctx.stroke();
+
+    ctx.restore();
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
+export function buildReceiptPdfDoc(pay, student, plan, tenant = null) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
+
+  const libName = toCleanAscii(tenant?.name || 'Library ERP');
+  const ownerName = toCleanAscii(tenant?.ownerName || '');
+  const libCity = toCleanAscii(tenant?.city || '');
+  const libPhone = toCleanAscii(tenant?.phone || '');
+  const libSubParts = [
+    ownerName ? `OWNER: ${ownerName.toUpperCase()}` : null,
+    libCity ? libCity.toUpperCase() : null,
+    libPhone ? libPhone : null,
+  ].filter(Boolean);
+  const libSubLine =
+    libSubParts.length > 0
+      ? libSubParts.join('  |  ')
+      : 'STUDENT SERVICES & LEARNING HALLS';
 
   const NAVY = [16, 35, 61];
   const GOLD = [198, 171, 114];
@@ -195,21 +258,32 @@ export function buildReceiptPdfDoc(pay, student, plan) {
   doc.line(18, pageH - 29, 29, pageH - 18);
   doc.line(pageW - 29, pageH - 18, pageW - 18, pageH - 29);
 
-  // Left Brand Header (Classic Serif Title)
+  // Left Brand Header (Dynamic Library Name & Owner Name from Super Admin registration)
   doc.setTextColor(...NAVY);
   doc.setFont('times', 'bold');
-  doc.setFontSize(23.5);
-  doc.text('STUDY HALL &', 36, 58);
-  doc.text('MEMBERSHIP SUITE', 36, 85);
+  const titleUpper = libName.toUpperCase();
+  const titleFontSize = titleUpper.length > 26 ? 18 : titleUpper.length > 18 ? 20.5 : 23;
+  doc.setFontSize(titleFontSize);
+  const titleLines = doc.splitTextToSize(titleUpper, 315).slice(0, 2);
+  if (titleLines.length === 1) {
+    doc.text(titleLines[0], 36, 66);
+  } else {
+    doc.text(titleLines[0], 36, 56);
+    doc.text(titleLines[1], 36, 80);
+  }
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
   doc.setTextColor(...MUTED_GOLD);
-  doc.text('LIBRARY ERP - STUDENT SERVICES & LEARNING HALLS', 36, 106);
+  const subText = doc.splitTextToSize(libSubLine, 330)[0];
+  doc.text(subText, 36, titleLines.length === 1 ? 86 : 100);
 
   doc.setDrawColor(...GOLD);
   doc.setLineWidth(0.8);
-  doc.line(286, 103, pageW - 160, 103);
+  const lineStartX = Math.min(36 + doc.getTextWidth(subText) + 10, pageW - 210);
+  if (lineStartX < pageW - 180) {
+    doc.line(lineStartX, titleLines.length === 1 ? 83 : 97, pageW - 175, titleLines.length === 1 ? 83 : 97);
+  }
 
   // Right Header: PAYMENT RECEIPT + Pill
   doc.setFont('helvetica', 'bold');
@@ -370,12 +444,7 @@ export function buildReceiptPdfDoc(pay, student, plan) {
   drawSimpleBullet(rightX + 20, boxY + 120, `Duration: ${durationTitle}`, boxW - 36);
   drawSimpleBullet(rightX + 20, boxY + 141, `Access: ${accessStr}`, boxW - 36);
 
-  // Inclusive 18% GST Calculations
   const totalAmt = Number(pay.amt) || 0;
-  const baseAmt = Math.round((totalAmt / 1.18) * 100) / 100;
-  const totalTax = Math.round((totalAmt - baseAmt) * 100) / 100;
-  const cgstAmt = Math.floor((totalTax / 2) * 100) / 100;
-  const sgstAmt = Math.round((totalTax - cgstAmt) * 100) / 100;
 
   // Itemized Table
   const tableTop = 402;
@@ -440,46 +509,32 @@ export function buildReceiptPdfDoc(pay, student, plan) {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(`Rs. ${formatDecimalInr(baseAmt)}`, pageW - 48, rowTop + 28, {
+  doc.text(`Rs. ${formatTotalInr(totalAmt)}`, pageW - 48, rowTop + 28, {
     align: 'right',
   });
 
-  // Tax & Total Paid Summary Box (Right Aligned)
-  const sumW = 272;
-  const sumH = 140;
+  // Total Paid Summary Box (Right Aligned, No GST)
+  const sumW = 286;
+  const sumH = 74;
   const sumX = pageW - 36 - sumW;
   const sumY = 502;
   drawDoubleGoldCard(sumX, sumY, sumW, sumH);
 
-  const drawTaxRow = (y, label, valText) => {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.setTextColor(...SLATE_DARK);
-    doc.text(label, sumX + 145, y, { align: 'right' });
-    doc.text(valText, sumX + sumW - 16, y, { align: 'right' });
-  };
-
-  drawTaxRow(sumY + 24, 'Base Amount:', `Rs. ${formatDecimalInr(baseAmt)}`);
-  drawTaxRow(sumY + 44, 'CGST (9%):', `Rs. ${formatDecimalInr(cgstAmt)}`);
-  drawTaxRow(sumY + 64, 'SGST (9%):', `Rs. ${formatDecimalInr(sgstAmt)}`);
-
-  // Double gold horizontal divider
-  doc.setDrawColor(...GOLD);
-  doc.setLineWidth(0.7);
-  doc.line(sumX + 14, sumY + 76, sumX + sumW - 14, sumY + 76);
-  doc.line(sumX + 14, sumY + 79, sumX + sumW - 14, sumY + 79);
-
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12.5);
+  doc.setFontSize(12);
   doc.setTextColor(...NAVY);
-  doc.text('TOTAL AMOUNT PAID:', sumX + 16, sumY + 104);
+  doc.text('TOTAL AMOUNT PAID:', sumX + 16, sumY + 32);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15.5);
   doc.setTextColor(...GOLD_DARK);
-  doc.text(`Rs. ${formatTotalInr(totalAmt)}`, sumX + sumW - 16, sumY + 104, {
+  doc.text(`Rs. ${formatTotalInr(totalAmt)}`, sumX + sumW - 16, sumY + 32, {
     align: 'right',
   });
+
+  doc.setDrawColor(...GOLD);
+  doc.setLineWidth(0.6);
+  doc.line(sumX + 14, sumY + 44, sumX + sumW - 14, sumY + 44);
 
   doc.setFont('helvetica', 'oblique');
   doc.setFontSize(8.2);
@@ -487,12 +542,38 @@ export function buildReceiptPdfDoc(pay, student, plan) {
   doc.text(
     `Amount in Words: ${numberToIndianWords(totalAmt)}`,
     sumX + sumW - 16,
-    sumY + 123,
+    sumY + 60,
     { align: 'right' }
   );
 
+  // Authorized / Owner Signature Block (Handwritten Signature Style)
+  if (ownerName || libName) {
+    const sigX = 36;
+    const sigY = 554;
+    const sigLabel = ownerName || 'Authorized Signatory';
+    const sigDataUrl = renderSignatureDataUrl(sigLabel);
+
+    if (sigDataUrl) {
+      doc.addImage(sigDataUrl, 'PNG', sigX - 2, sigY - 48, 190, 49);
+    } else {
+      doc.setFont('times', 'italic');
+      doc.setFontSize(22);
+      doc.setTextColor(...NAVY);
+      doc.text(sigLabel, sigX + 2, sigY - 10);
+    }
+
+    doc.setDrawColor(...GOLD);
+    doc.setLineWidth(0.75);
+    doc.line(sigX, sigY, sigX + 195, sigY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(...NAVY);
+    doc.text(ownerName ? `Owner, ${libName}` : libName, sigX, sigY + 14);
+  }
+
   // Footer Note Banner
-  const footY = 678;
+  const footY = 606;
   const footH = 34;
   doc.setFillColor(...CREAM_STRIP);
   doc.setDrawColor(...GOLD);
@@ -500,10 +581,10 @@ export function buildReceiptPdfDoc(pay, student, plan) {
   doc.roundedRect(36, footY, pageW - 72, footH, 5, 5, 'FD');
 
   doc.setFont('helvetica', 'oblique');
-  doc.setFontSize(9.8);
+  doc.setFontSize(9.5);
   doc.setTextColor(...SLATE_DARK);
   doc.text(
-    'This is a computer-generated receipt. Thank you for studying with us!',
+    `This is a computer-generated receipt issued by ${libName}. Thank you for studying with us!`,
     pageW / 2,
     footY + 21,
     { align: 'center' }
@@ -512,15 +593,32 @@ export function buildReceiptPdfDoc(pay, student, plan) {
   return doc;
 }
 
-export function downloadReceiptPdf(pay, student, plan) {
-  const doc = buildReceiptPdfDoc(pay, student, plan);
-  doc.save(`Library-Receipt-${pay.id}.pdf`);
+export const makeReceiptFileName = (pay, tenant) => {
+  const slug = toCleanAscii(tenant?.name || 'Library')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'Library';
+  return `${slug}-Receipt-${pay.id}.pdf`;
+};
+
+export function downloadReceiptPdf(pay, student, plan, tenant = null) {
+  const doc = buildReceiptPdfDoc(pay, student, plan, tenant);
+  doc.save(makeReceiptFileName(pay, tenant));
 }
 
-export function getReceiptPdfFile(pay, student, plan) {
-  const doc = buildReceiptPdfDoc(pay, student, plan);
+export function getReceiptPdfFile(pay, student, plan, tenant = null) {
+  const doc = buildReceiptPdfDoc(pay, student, plan, tenant);
   const blob = doc.output('blob');
-  return new File([blob], `Library-Receipt-${pay.id}.pdf`, {
+  return new File([blob], makeReceiptFileName(pay, tenant), {
     type: 'application/pdf',
   });
+}
+
+export function getReceiptPdfBase64(pay, student, plan, tenant = null) {
+  const doc = buildReceiptPdfDoc(pay, student, plan, tenant);
+  const dataUri = doc.output('datauristring');
+  const commaIdx = dataUri.indexOf(',');
+  return {
+    base64: commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri,
+    fileName: makeReceiptFileName(pay, tenant),
+  };
 }

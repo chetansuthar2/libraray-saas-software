@@ -1,26 +1,146 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { getFreeSeats } from '../../utils/library';
-import { BookIcon, UserIcon, LockIcon, SunIcon, MoonIcon } from '../common/Icons';
+import loginHero from '../../assets/login-hero.jpg';
 
-const SHELF_COLORS = [
-  '#c9902e',
-  '#2f6f73',
-  '#8b3a3a',
-  '#3b4f7a',
-  '#d8cdb6',
-  '#5b7a4f',
-  '#a4562f',
-  '#26364f',
-];
+function BrandBookIcon() {
+  return (
+    <svg className="ln-brand-svg" viewBox="0 0 40 34" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="lnBookGrad" x1="0" y1="0" x2="40" y2="34" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#a78bfa" />
+          <stop offset="100%" stopColor="#6366f1" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M20 7.5C16.8 4.9 12.2 3.8 6.5 4.2C5.1 4.3 4 5.4 4 6.8V26.2C4 27.6 5.2 28.7 6.6 28.6C12.2 28.3 16.7 29.4 20 31.8C23.3 29.4 27.8 28.3 33.4 28.6C34.8 28.7 36 27.6 36 26.2V6.8C36 5.4 34.9 4.3 33.5 4.2C27.8 3.8 23.2 4.9 20 7.5Z"
+        fill="url(#lnBookGrad)"
+        fillOpacity="0.92"
+        stroke="#e9d5ff"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M20 7.5V31.5M9.5 11C12.8 11 15.6 11.7 17.5 12.9M9.5 16.5C12.8 16.5 15.6 17.2 17.5 18.4M30.5 11C27.2 11 24.4 11.7 22.5 12.9M30.5 16.5C27.2 16.5 24.4 17.2 22.5 18.4"
+        stroke="#ffffff"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function CalendarStatIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="5" width="18" height="16" rx="2.5" />
+      <path d="M16 3v4M8 3v4M3 10h18" />
+      <path d="M8 14h2M14 14h2M8 18h2" />
+    </svg>
+  );
+}
+
+function CheckInStatIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+function UsersStatIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="3.5" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.85" />
+      <path d="M16.5 3.6a3.5 3.5 0 0 1 0 6.8" />
+    </svg>
+  );
+}
+
+function GradCapFilledIcon() {
+  return (
+    <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="lnCapGrad" x1="4" y1="6" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#8b5cf6" />
+          <stop offset="100%" stopColor="#4f46e5" />
+        </linearGradient>
+      </defs>
+      <path d="M18 6L3 13.5L18 21L33 13.5L18 6Z" fill="url(#lnCapGrad)" />
+      <path d="M9.5 17.5V23.2C9.5 25.4 13.3 27.6 18 27.6C22.7 27.6 26.5 25.4 26.5 23.2V17.5L18 21.8L9.5 17.5Z" fill="url(#lnCapGrad)" fillOpacity="0.88" />
+      <path d="M31 14.5V22.5" stroke="#7c3aed" strokeWidth="2.1" strokeLinecap="round" />
+      <circle cx="31" cy="23.8" r="1.7" fill="#7c3aed" />
+    </svg>
+  );
+}
+
+function FieldUserIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="8" r="3.8" />
+      <path d="M5 19.5c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5" />
+    </svg>
+  );
+}
+
+function FieldLockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+      <circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function EyeIcon({ off }) {
+  if (off) {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M17.94 17.94A10.1 10.1 0 0 1 12 20c-6 0-10-8-10-8a18.5 18.5 0 0 1 5.06-5.94" />
+        <path d="M9.9 4.24A9.2 9.2 0 0 1 12 4c6 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19" />
+        <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+        <path d="M3 3l18 18" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function SignInArrowIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" />
+      <path d="M10 16l4-4-4-4" />
+      <path d="M3 12h11" />
+    </svg>
+  );
+}
+
+function ShieldCheckIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2.5L4.5 5.8v5.5c0 4.8 3.2 9.1 7.5 10.4 4.3-1.3 7.5-5.6 7.5-10.4V5.8L12 2.5z" />
+      <path d="M9 12.2l2 2 4-4.2" />
+    </svg>
+  );
+}
 
 export function LoginPage() {
-  const { state, loginRole, setLoginRole, login, demoLogin, theme, toggleTheme } = useLibrary();
+  const { state, login } = useLibrary();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
 
-  const isAdmin = loginRole === 'admin';
   const freeFullCount = getFreeSeats(
     state.seats,
     state.students,
@@ -28,165 +148,169 @@ export function LoginPage() {
     'full'
   ).length;
 
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      login(username, password);
-    }
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    login(username, password);
   };
 
   return (
     <div id="login">
-      <div className="ln">
-        <div className="ln-art">
-          <div className="logo">
-            <i>
-              <BookIcon />
-            </i>
-            <div>
-              Library ERP
-              <span className="logo-sub">Study Hall Suite</span>
-            </div>
-          </div>
-          <h2>Your seat is waiting.</h2>
-          <p>
-            Check in with a quick scan, see which seats are free and keep track
-            of your plan.
-          </p>
-          <div className="ln-glass">
-            <div>
-              <b>{freeFullCount}</b>
-              <span>seats free for a full day</span>
-            </div>
-            <div>
-              <b>30 sec</b>
-              <span>rotating QR codes</span>
-            </div>
-            <div>
-              <b>7 days</b>
-              <span>expiry reminders</span>
-            </div>
-          </div>
-          <div className="ln-shelf">
-            {Array.from({ length: 26 }, (_, i) => (
-              <i
-                key={i}
-                style={{
-                  height: `${70 + ((i * 37) % 90)}px`,
-                  flex: 1 + (i % 3),
-                  background: SHELF_COLORS[(i * 5) % 8],
-                }}
-              />
-            ))}
-          </div>
-        </div>
+      <div className="ln-full">
+        {/* FULL-SCREEN HERO ARTWORK */}
+        <img src={loginHero} alt="" className="ln-hero-bg" aria-hidden="true" />
+        <div className="ln-hero-overlay" aria-hidden="true" />
 
-        <div className="ln-form">
-          <div className="ln-card">
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <h1>Welcome back</h1>
-                <div className="sub">
-                  Sign in to your {isAdmin ? 'admin desk' : 'student account'}.
+        <div className="ln-stage">
+          {/* LEFT HERO CONTENT */}
+          <div className="ln-art">
+            <div className="ln-brand">
+              <div className="ln-brand-icon">
+                <BrandBookIcon />
+              </div>
+              <span className="ln-brand-sep" aria-hidden="true" />
+              <div className="ln-brand-text">
+                <strong>Library ERP</strong>
+                <span>Smart Library Management</span>
+              </div>
+            </div>
+
+            <div className="ln-copy">
+              <h2>
+                Your seat is
+                <span className="ln-gradient-word">
+                  waiting.
+                  <svg className="ln-swoosh" viewBox="0 0 220 18" fill="none" aria-hidden="true">
+                    <path
+                      d="M4 13C66 4 148 2 216 9"
+                      stroke="url(#lnSwooshGrad)"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                    />
+                    <defs>
+                      <linearGradient id="lnSwooshGrad" x1="4" y1="10" x2="216" y2="9" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.95" />
+                        <stop offset="55%" stopColor="#6366f1" stopOpacity="0.78" />
+                        <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+                      </linearGradient>
+                    </defs>
+                  </svg>
+                </span>
+              </h2>
+              <p>
+                Check in with a quick scan, see which seats are free and keep track
+                of your plan.
+              </p>
+
+              <div className="ln-glass">
+                <div className="ln-stat">
+                  <span className="ln-stat-ic pu">
+                    <CalendarStatIcon />
+                  </span>
+                  <div>
+                    <b>{freeFullCount}</b>
+                    <span>Seats free today</span>
+                  </div>
+                </div>
+                <div className="ln-stat">
+                  <span className="ln-stat-ic bl">
+                    <CheckInStatIcon />
+                  </span>
+                  <div>
+                    <b>30 sec</b>
+                    <span>Check-in time</span>
+                  </div>
+                </div>
+                <div className="ln-stat">
+                  <span className="ln-stat-ic gn">
+                    <UsersStatIcon />
+                  </span>
+                  <div>
+                    <b>7 days</b>
+                    <span>Expiry reminder</span>
+                  </div>
                 </div>
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={toggleTheme}
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              >
-                {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
-              </button>
             </div>
+          </div>
 
-            <div className="ln-roles">
-              <button
-                type="button"
-                className={isAdmin ? '' : 'on'}
-                onClick={() => setLoginRole('student')}
-              >
-                <UserIcon />
-                Student
-                <small>Check in, plan, history</small>
+          {/* RIGHT FLOATING GLASS LOGIN CARD */}
+          <div className="ln-form">
+            <div className="ln-card-glow" aria-hidden="true" />
+            <form className="ln-card" onSubmit={handleSubmit} noValidate>
+              <div className="ln-card-head">
+                <div className="ln-head-badge">
+                  <GradCapFilledIcon />
+                </div>
+                <div className="ln-head-copy">
+                  <h1>Welcome back</h1>
+                  <div className="ln-head-sub">
+                    Sign in to continue to your account
+                    <svg className="ln-sub-swoosh" viewBox="0 0 96 10" fill="none" aria-hidden="true">
+                      <path
+                        d="M2 7C30 2 66 2 94 5.5"
+                        stroke="#7c5dfa"
+                        strokeWidth="2.3"
+                        strokeLinecap="round"
+                        strokeOpacity="0.72"
+                      />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              <div className="ln-fields">
+                <label className="ln-f" htmlFor="lu">
+                  <span>ID, Mobile or Username</span>
+                  <div className="ln-input-wrap">
+                    <FieldUserIcon />
+                    <input
+                      id="lu"
+                      autoComplete="username"
+                      placeholder="Enter Student ID, mobile or username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoFocus
+                    />
+                  </div>
+                </label>
+
+                <label className="ln-f" htmlFor="lw">
+                  <span>Password</span>
+                  <div className="ln-input-wrap">
+                    <FieldLockIcon />
+                    <input
+                      id="lw"
+                      type={showPw ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="ln-eye"
+                      onClick={() => setShowPw((v) => !v)}
+                      aria-label={showPw ? 'Hide password' : 'Show password'}
+                    >
+                      <EyeIcon off={showPw} />
+                    </button>
+                  </div>
+                </label>
+              </div>
+
+              <button type="submit" className="ln-submit">
+                <SignInArrowIcon />
+                <span>Sign In</span>
               </button>
-              <button
-                type="button"
-                className={isAdmin ? 'on' : ''}
-                onClick={() => setLoginRole('admin')}
-              >
-                <LockIcon />
-                Admin
-                <small>Manage the library</small>
-              </button>
-            </div>
 
-            <label className="ln-f">
-              {isAdmin ? 'Username' : 'Student ID or mobile'}
-              <UserIcon />
-              <input
-                id="lu"
-                autoComplete="username"
-                placeholder={isAdmin ? 'admin' : 'LIB1002 or 10-digit mobile'}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={handleKeyDown}
-              />
-            </label>
-
-            <label className="ln-f">
-              Password
-              <LockIcon />
-              <input
-                id="lw"
-                type={showPw ? 'text' : 'password'}
-                autoComplete="current-password"
-                placeholder="Enter password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={handleKeyDown}
-              />
-              <button
-                type="button"
-                className="ln-eye"
-                onClick={() => setShowPw((v) => !v)}
-              >
-                {showPw ? 'Hide' : 'Show'}
-              </button>
-            </label>
-
-            <button
-              type="button"
-              className="b"
-              style={{ justifyContent: 'center', padding: '13px', fontSize: '14px' }}
-              onClick={() => login(username, password)}
-            >
-              Sign in
-            </button>
-
-            <div className="ln-or">or try the demo</div>
-
-            <div className="ln-demo">
-              <button
-                type="button"
-                className="b s"
-                style={{ justifyContent: 'center' }}
-                onClick={() => demoLogin('student')}
-              >
-                Student demo
-              </button>
-              <button
-                type="button"
-                className="b s"
-                style={{ justifyContent: 'center' }}
-                onClick={() => demoLogin('admin')}
-              >
-                Admin demo
-              </button>
-            </div>
+              <div className="ln-auto-note">
+                <ShieldCheckIcon />
+                <span>Auto-detects Admin, Student &amp; Main Admin</span>
+              </div>
+            </form>
           </div>
         </div>
       </div>
     </div>
   );
 }
-

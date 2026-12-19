@@ -1,38 +1,38 @@
 import React from 'react';
 import { useLibrary } from '../../context/LibraryContext';
-import { SH, getFreeSeats } from '../../utils/library';
 import { SeatMap } from '../common/SeatMap';
 
 export function StudentSeatsView() {
-  const { state, currentStudent: s, seatShift, setSeatShift } = useLibrary();
+  const { state, currentStudent: s } = useLibrary();
   if (!s) return null;
 
-  const freeSeats = getFreeSeats(state.seats, state.students, state.plans, seatShift);
-  const insideCount = state.att.filter((x) => !x.out).length;
+  const liveAtts = state.att.filter((x) => !x.out && x.seat);
+  const occupiedSet = new Set(liveAtts.map((x) => x.seat));
+  const freeCount = Math.max(0, state.seats.length - occupiedSet.size);
   const open = state.att.find((x) => x.sid === s.id && !x.out);
+  const mySeat = open?.seat || '';
 
   return (
-    <>
-      <div className="seg">
-        {Object.entries(SH).map(([key, v]) => (
-          <button
-            key={key}
-            type="button"
-            className={key === seatShift ? 'on' : ''}
-            onClick={() => setSeatShift(key)}
-          >
-            {v.n}
-          </button>
-        ))}
+    <div className="card seat-only-card">
+      <div className="card-head seat-card-head">
+        <div>
+          <h2>Study Hall Seat Chart</h2>
+          <div className="att-sub">
+            Live desk availability · Occupied seats show student exit time
+          </div>
+        </div>
+        <div className="hist-summary-pills">
+          <span className="hist-stat-pill gn">{freeCount} Free</span>
+          <span className="hist-stat-pill rd">{occupiedSet.size} Sitting</span>
+        </div>
       </div>
-      <div className="card">
-        <h2>
-          {freeSeats.length} seats free for this shift · {insideCount} people
-          sitting now
-        </h2>
-        <SeatMap shift={seatShift} clickable={false} mine={s.seat || open?.seat || null} />
-      </div>
-    </>
+
+      <SeatMap
+        liveOnly={true}
+        clickable={false}
+        mine={mySeat}
+      />
+    </div>
   );
 }
 

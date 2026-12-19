@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { formatDuration, inr, isActive, isAddonActive } from '../../utils/library';
-import { NavIcon, SearchIcon, TrashIcon } from '../common/Icons';
+import { MoonIcon, NavIcon, SearchIcon, SunIcon, TrashIcon } from '../common/Icons';
 
 export function PlansView() {
   const { state, openPlanModal, deletePlan } = useLibrary();
@@ -85,29 +85,42 @@ export function PlansView() {
     );
   };
 
+  const getShiftTheme = (p) => {
+    if (p.days === 1) return { cls: 'pass', icon: <NavIcon name="walk" />, tag: '1-Day Pass' };
+    if (p.shift === 'day') return { cls: 'day', icon: <SunIcon />, tag: 'Morning' };
+    if (p.shift === 'night') return { cls: 'night', icon: <MoonIcon />, tag: 'Night' };
+    if (p.shift === 'all') return { cls: 'all', icon: <NavIcon name="plan" />, tag: 'All Slots' };
+    return { cls: 'full', icon: <NavIcon name="clock" />, tag: 'Full Day' };
+  };
+
   const renderSeatCard = (p) => {
     const activeUsers = getActiveSubscribers(p);
+    const theme = getShiftTheme(p);
     return (
-      <div className="plan-card" key={p.id}>
-        <div className="plan-card-top">
-          <span className="plan-dur-pill">{formatDuration(p.days)}</span>
-          {renderDeleteAction(p, activeUsers)}
-        </div>
+      <div className={`plan-card plan-v2 ${theme.cls}`} key={p.id}>
+        <div className="plan-v2-head">
+          <div className="plan-v2-id">
+            <span className={`plan-v2-ic ${theme.cls}`}>{theme.icon}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="plan-card-title">{p.name}</div>
+              <div className="plan-slot-line">
+                <span>{slotLabel(p.shift)}</span>
+              </div>
+            </div>
+          </div>
 
-        <div>
-          <div className="plan-card-title">{p.name}</div>
-          <div className="plan-slot-line">
-            <NavIcon name="clock" style={{ width: '13px', height: '13px' }} />
-            <span>{slotLabel(p.shift)}</span>
+          <div className="plan-v2-right">
+            <span className="plan-dur-pill">{formatDuration(p.days)}</span>
+            {renderDeleteAction(p, activeUsers)}
           </div>
         </div>
 
-        <div className="plan-price-row">
-          <b>{inr(p.price)}</b>
-          <span>{p.days === 1 ? '/ pass' : `/ ${p.days} days`}</span>
-        </div>
+        <div className="plan-v2-bottom">
+          <div className="plan-price-row">
+            <b>{inr(p.price)}</b>
+            <span>{p.days === 1 ? '/ pass' : `/ ${p.days}d`}</span>
+          </div>
 
-        <div className="plan-card-foot">
           <span className={`plan-users-pill ${activeUsers > 0 ? 'has' : ''}`}>
             <i />
             {activeUsers} active {activeUsers === 1 ? 'member' : 'members'}
@@ -120,28 +133,37 @@ export function PlansView() {
   const renderFacilityCard = (p) => {
     const activeUsers = getActiveSubscribers(p);
     return (
-      <div className="fac-card" key={p.id}>
-        <div className="fac-icon">
-          <NavIcon name="plan" style={{ width: '18px', height: '18px' }} />
+      <div className="plan-card plan-v2 fac-v2" key={p.id}>
+        <div className="plan-v2-head">
+          <div className="plan-v2-id">
+            <span className="plan-v2-ic fac">
+              <NavIcon name="plan" style={{ width: '18px', height: '18px' }} />
+            </span>
+            <div style={{ minWidth: 0 }}>
+              <div className="plan-card-title">{p.name}</div>
+              <div className="plan-slot-line">
+                <span>{formatDuration(p.days)}</span>
+                {p.description ? ` · ${p.description}` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="plan-v2-right">
+            <span className="tag am plan-fac-tag">Add-on</span>
+            {renderDeleteAction(p, activeUsers)}
+          </div>
         </div>
 
-        <div className="fac-info">
-          <div className="row" style={{ gap: '8px' }}>
-            <b className="fac-title">{p.name}</b>
-            <span className="tag am">{formatDuration(p.days)}</span>
-          </div>
-          <div className="fac-sub">
-            {activeUsers} active {activeUsers === 1 ? 'student' : 'students'}
-            {p.description ? ` · ${p.description}` : ''}
-          </div>
-        </div>
-
-        <div className="fac-right">
-          <div className="fac-price">
+        <div className="plan-v2-bottom">
+          <div className="plan-price-row">
             <b>{inr(p.price)}</b>
-            <small>{!p.days ? 'one-time' : `/ ${p.days}d`}</small>
+            <span>{!p.days ? 'one-time' : `/ ${p.days}d`}</span>
           </div>
-          {renderDeleteAction(p, activeUsers)}
+
+          <span className={`plan-users-pill ${activeUsers > 0 ? 'has' : ''}`}>
+            <i />
+            {activeUsers} active {activeUsers === 1 ? 'student' : 'students'}
+          </span>
         </div>
       </div>
     );
@@ -149,8 +171,8 @@ export function PlansView() {
 
   return (
     <>
-      <div className="bar2">
-        <div className="srch">
+      <div className="bar2 plans-toolbar">
+        <div className="srch plans-srch">
           <SearchIcon />
           <input
             placeholder="Search plans by name"
@@ -158,7 +180,7 @@ export function PlansView() {
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="chips">
+        <div className="chips plans-chips">
           {[
             ['all', 'All'],
             ['seat', 'Seat plans'],
@@ -174,7 +196,7 @@ export function PlansView() {
             </button>
           ))}
         </div>
-        <button type="button" className="b" onClick={openPlanModal}>
+        <button type="button" className="b plans-add-btn" onClick={openPlanModal}>
           <NavIcon name="plan" /> Add plan
         </button>
       </div>

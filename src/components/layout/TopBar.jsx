@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
-import { AT, ST } from '../../utils/library';
+import { AT, SAT, ST } from '../../utils/library';
 import { Avatar } from '../common/Avatar';
 import { BellIcon, MoonIcon, NavIcon, SunIcon } from '../common/Icons';
 
-export function TopBar() {
+export function TopBar({ onOpenMenu }) {
   const {
     state,
     view,
@@ -12,6 +12,8 @@ export function TopBar() {
     theme,
     toggleTheme,
     currentStudent,
+    saasRegistry,
+    activeTenant,
     markNotificationRead,
     markAllNotificationsRead,
     clearReadNotifications,
@@ -21,13 +23,19 @@ export function TopBar() {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifWrapRef = useRef(null);
 
-  const isAdmin = state.sess?.role === 'admin';
-  const tabs = isAdmin ? AT : ST;
+  const role = state.sess?.role;
+  const isSuperAdmin = role === 'superadmin';
+  const isAdmin = role === 'admin';
+  const tabs = isSuperAdmin ? SAT : isAdmin ? AT : ST;
   const activeTab =
     view === 'stu_profile'
       ? ['Student Profile', 'Plan, extra facilities, login & payment history', 'stu']
       : tabs[view] || Object.values(tabs)[0];
-  const user = isAdmin ? { id: 3, name: 'Admin' } : currentStudent;
+  const user = isSuperAdmin
+    ? { id: 1, name: saasRegistry.superAdmin?.name || 'Main Admin' }
+    : isAdmin
+      ? { id: 3, name: activeTenant?.ownerName || 'Admin' }
+      : currentStudent;
 
   const myNotifs = (state.notifications || []).filter((n) =>
     isAdmin
@@ -46,23 +54,26 @@ export function TopBar() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  const dateStr = new Date().toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  });
-
   return (
     <header className="top top-card">
       <div className="top-left">
+        {onOpenMenu && (
+          <button
+            type="button"
+            className="mob-menu-btn"
+            onClick={onOpenMenu}
+            aria-label="Open menu"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 7h16M4 12h16M4 17h12" />
+            </svg>
+          </button>
+        )}
         <div className="top-icon">
           <NavIcon name={activeTab[2] || 'dash'} />
         </div>
-        <div>
-          <div className="row" style={{ gap: '10px', alignItems: 'center' }}>
-            <h1 id="ttl">{activeTab[0]}</h1>
-            <span className="top-date-pill">{dateStr}</span>
-          </div>
+        <div className="top-titles">
+          <h1 id="ttl">{activeTab[0]}</h1>
           <div className="sub" id="sb">
             {activeTab[1]}
           </div>
@@ -71,6 +82,7 @@ export function TopBar() {
 
       <div className="tools" id="tools">
         <div className="top-cluster">
+          {!isSuperAdmin && (
           <div className="notif-wrap" ref={notifWrapRef}>
             <button
               type="button"
@@ -178,6 +190,7 @@ export function TopBar() {
               </div>
             )}
           </div>
+          )}
 
           <button
             type="button"
@@ -192,11 +205,28 @@ export function TopBar() {
           <span className="top-div" />
 
           {user && (
-            <div className="top-user">
+            <div
+              className="top-user"
+              style={isAdmin || isSuperAdmin ? { cursor: 'pointer' } : undefined}
+              onClick={
+                isSuperAdmin
+                  ? () => setView('sa_sett')
+                  : isAdmin
+                  ? () => setView('profile')
+                  : undefined
+              }
+              title={isAdmin || isSuperAdmin ? 'Open Profile' : undefined}
+            >
               <Avatar person={user} />
               <div className="user-pill-text">
                 <b>{user.name}</b>
-                <small>{isAdmin ? 'Administrator' : user.uid}</small>
+                <small>
+                  {isSuperAdmin
+                    ? 'Super Admin'
+                    : isAdmin
+                      ? activeTenant?.name || 'Administrator'
+                      : user.uid}
+                </small>
               </div>
             </div>
           )}

@@ -34,6 +34,15 @@ export function getResolvedCountdown(comp, now = Date.now()) {
 
 export const fmt = (d) => new Date(d).toISOString().slice(0, 10);
 export const today = () => fmt(Date.now());
+export const getCurrentMonthKey = (now = Date.now()) => fmt(now).slice(0, 7);
+
+export function normalizeAttendance(att = [], now = Date.now()) {
+  const curMonth = getCurrentMonthKey(now);
+  return (Array.isArray(att) ? att : []).filter((x) => {
+    if (!x || !x.in) return false;
+    return fmt(x.in).slice(0, 7) >= curMonth;
+  });
+}
 export const addDays = (d, n) => fmt(new Date(d).getTime() + n * DAY_MS);
 export const diffDays = (d) => Math.round((new Date(d) - new Date(today())) / DAY_MS);
 
@@ -58,6 +67,23 @@ export const getShiftFromTimeSlot = (timeSlot, fallbackShift = 'day') => {
   if (s.includes('night')) return 'night';
   if (s.includes('morning') || s.includes('day')) return 'day';
   return fallbackShift === 'all' ? 'full' : fallbackShift;
+};
+
+export const formatHour12 = (hour24) => {
+  const h = Number(hour24);
+  if (!Number.isFinite(h)) return '';
+  const norm = ((h % 24) + 24) % 24;
+  const suffix = norm >= 12 ? 'PM' : 'AM';
+  const h12 = norm % 12 || 12;
+  return `${h12}:00 ${suffix}`;
+};
+
+export const getExpectedExitTime = (student, plans = []) => {
+  if (!student) return '';
+  const plan = getPlan(plans, student.plan);
+  const shiftKey = getShiftFromTimeSlot(student.timeSlot, plan?.shift || 'full');
+  const endHour = SH[shiftKey]?.e ?? 23;
+  return formatHour12(endHour);
 };
 
 export const PLAN_DURATIONS = [
@@ -91,24 +117,35 @@ export const AT = {
   seat: ['Seats', 'Configure rows, columns and seat QR codes', 'seat'],
   plan: ['Plans', 'Seat plans and facilities', 'plan'],
   walk: ['1-Day Pass', 'Live seat check and 1-day visitor charges', 'walk'],
-  enq: ['Enquiry', 'Follow up with expiring, unrenewed & new enquiries', 'phone'],
+  enq: ['Follow Up', 'Follow up with expiring, unrenewed & new leads', 'phone'],
   comp: ['Complaints', 'Issues raised by students', 'msg'],
   notif: ['Notifications', 'Expiry alerts & automated reminders', 'bell'],
+  backup: ['Backup', 'Download full library Excel backup (.xlsx)', 'download'],
   sett: ['Settings', 'Expiry reminder rules & configuration', 'settings'],
+  profile: ['Profile', 'Library details, login & plan', 'shield'],
 };
 
 export const ST = {
   home: ['My account', 'Your plan, profile and status', 'dash'],
   scan: ['Scan', 'Scan seat QR to mark entry or exit', 'scan'],
-  sseat: ['Seat chart', 'See which seats are taken or free', 'seat'],
+  sseat: ['Seat chart', 'See live sitting & free seats in the hall', 'seat'],
   hist: ['Attendance', 'Your monthly entry and exit', 'clock'],
   pay: ['Payments', 'Your transaction history', 'card'],
-  extra: ['Extras', 'Locker and add-on plans', 'plan'],
+  extra: ['Add Plan', 'Locker and add-on plans', 'plan'],
   help: ['Help', 'Raise a complaint', 'msg'],
 };
 
+export const SAT = {
+  sa_dash: ['Overview', 'All libraries, revenue & platform health', 'dash'],
+  sa_libs: ['Libraries', 'Add, manage, renew or block client libraries', 'building'],
+  sa_renew: ['Renewals', 'Expired & expiring library subscriptions', 'bell'],
+  sa_plans: ['SaaS Plans', 'Pricing tiers & seat limits sold to libraries', 'plan'],
+  sa_rev: ['Billing', 'Subscription payment history', 'rev'],
+  sa_sett: ['Profile', 'Super Admin profile, credentials & backups', 'settings'],
+};
+
 export const rp = () => Math.random().toString(36).slice(2, 8);
-export const uid = (i) => 'LIB' + (1000 + i);
+export const uid = (i, prefix = 'LIB') => String(prefix || 'LIB').toUpperCase() + (1000 + i);
 
 export function generateSeats(totalSeats = 24, seatsPerRow = 6) {
   const count = Math.max(1, Math.min(250, Number(totalSeats) || 24));
@@ -410,7 +447,7 @@ export function createSeedData() {
     seats: generateSeats(24, 6),
     students: st,
     pays,
-    att,
+    att: normalizeAttendance(att),
     walkins: [],
     enquiries: [],
     comps: [
@@ -482,7 +519,15 @@ export function loadState() {
           Array.isArray(parsed.comps) &&
           parsed.comps.some((c) => c.status === 'Resolved' && !c.resolvedAt);
         parsed.comps = normalizeComplaints(parsed.comps);
-        if (parsed.comps.length !== beforeCount || hadUnmarkedResolved || hadMaskedSeedAadhaar || migratedRules) {
+        const beforeAttCount = Array.isArray(parsed.att) ? parsed.att.length : 0;
+        parsed.att = normalizeAttendance(parsed.att);
+        if (
+          parsed.comps.length !== beforeCount ||
+          parsed.att.length !== beforeAttCount ||
+          hadUnmarkedResolved ||
+          hadMaskedSeedAadhaar ||
+          migratedRules
+        ) {
           saveState(parsed);
         }
         return parsed;

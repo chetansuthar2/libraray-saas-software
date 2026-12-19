@@ -1,75 +1,103 @@
 import React from 'react';
 import { useLibrary } from '../../context/LibraryContext';
-import { fmt, tm } from '../../utils/library';
+import { fmt, getCurrentMonthKey, tm } from '../../utils/library';
+
+const formatRowDate = (isoDate) => {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return {
+    day: dt.toLocaleDateString('en-US', { weekday: 'short' }),
+    date: dt.toLocaleDateString('en-US', { day: '2-digit', month: 'short' }),
+  };
+};
+
+const formatMonthTitle = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  if (!y || !m) return ym;
+  return new Date(y, m - 1, 1).toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+  });
+};
 
 export function HistoryView() {
-  const { state, currentStudent: s, histMonth, setHistMonth } = useLibrary();
+  const { state, currentStudent: s } = useLibrary();
   if (!s) return null;
 
+  const curMonth = getCurrentMonthKey();
   const records = state.att
-    .filter((x) => x.sid === s.id && fmt(x.in).startsWith(histMonth))
+    .filter((x) => x.sid === s.id && fmt(x.in).startsWith(curMonth))
     .sort((a, b) => b.in - a.in);
-  const done = records.filter((x) => x.out);
-  const hrs = done.reduce((a, x) => a + (x.out - x.in) / 36e5, 0);
+
   const days = new Set(records.map((x) => fmt(x.in))).size;
 
   return (
-    <div className="card">
-      <div className="fg" style={{ marginBottom: '14px' }}>
-        <label>
-          Month
-          <input
-            type="month"
-            value={histMonth}
-            onChange={(e) => {
-              if (e.target.value) setHistMonth(e.target.value);
-            }}
-          />
-        </label>
-        <div className="kv" style={{ border: 0 }}>
-          <span>Days present</span>
-          <b>{days}</b>
+    <div className="card hist-shell">
+      <div className="hist-head">
+        <div>
+          <h2>{formatMonthTitle(curMonth)}</h2>
+          <div className="att-sub">Monthly attendance log</div>
         </div>
-        <div className="kv" style={{ border: 0 }}>
-          <span>Total hours</span>
-          <b>{hrs.toFixed(1)}</b>
+
+        <div className="hist-summary-pills">
+          <span className="hist-stat-pill gn">{days} days present</span>
+          <span className="hist-stat-pill">{records.length} visits</span>
         </div>
       </div>
 
-      <div className="tw">
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Seat</th>
-              <th>Entry</th>
-              <th>Exit</th>
-              <th>Time spent</th>
-            </tr>
-          </thead>
-          <tbody>
-            {records.length > 0 ? (
-              records.map((x, idx) => (
-                <tr key={`${x.in}-${idx}`}>
-                  <td>{fmt(x.in)}</td>
-                  <td>{x.seat}</td>
-                  <td>{tm(x.in)}</td>
-                  <td>
-                    {x.out ? tm(x.out) : <span className="tag gn">inside</span>}
-                  </td>
-                  <td>
-                    {x.out ? `${((x.out - x.in) / 36e5).toFixed(1)} h` : '-'}
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={5}>No visits in this month.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {records.length > 0 ? (
+        <div className="hist-list">
+          <div className="hist-list-row hist-list-head">
+            <span>Date</span>
+            <span>Seat</span>
+            <span>Entry</span>
+            <span>Exit</span>
+          </div>
+
+          {records.map((x, idx) => {
+            const { day, date } = formatRowDate(fmt(x.in));
+            const isInside = !x.out;
+            return (
+              <div
+                className={`hist-list-row ${isInside ? 'is-live' : ''}`}
+                key={`${x.in}-${idx}`}
+              >
+                <div className="hist-row-date">
+                  <span className="hist-row-day">{day}</span>
+                  <b>{date}</b>
+                </div>
+
+                <div>
+                  <span className="hist-seat-badge">{x.seat}</span>
+                </div>
+
+                <div className="hist-row-time in">
+                  <i />
+                  <span>{tm(x.in)}</span>
+                </div>
+
+                <div>
+                  {isInside ? (
+                    <span className="tag gn">Inside now</span>
+                  ) : (
+                    <div className="hist-row-time out">
+                      <i />
+                      <span>{tm(x.out)}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="hist-empty">
+          <b>No visits recorded this month yet</b>
+          <span>
+            Your check-in and check-out entries for {formatMonthTitle(curMonth)} will appear here.
+          </span>
+        </div>
+      )}
     </div>
   );
 }

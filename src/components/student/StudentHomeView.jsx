@@ -12,6 +12,7 @@ import {
   getShiftFromTimeSlot,
 } from '../../utils/library';
 import { Avatar } from '../common/Avatar';
+import { NavIcon } from '../common/Icons';
 import { RingChart } from '../common/RingChart';
 
 export function StudentHomeView() {
@@ -34,6 +35,8 @@ export function StudentHomeView() {
   const hrs = mine.reduce((a, x) => a + (x.out - x.in) / 36e5, 0);
   const daysPresent = new Set(mine.map((x) => fmt(x.in))).size + (open ? 1 : 0);
   const allAddons = s.addons || [];
+  const totalDays = Math.max(1, p.days || 30);
+  const progressPct = Math.max(0, Math.min(100, Math.round((Math.max(0, d) / totalDays) * 100)));
 
   return (
     <>
@@ -66,140 +69,200 @@ export function StudentHomeView() {
       )}
 
       <div className="hero">
-        <div className="card big">
-          <div
-            className="row"
-            style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}
-          >
-            <div>
-              <div className="lb">Hello, {s.name.split(' ')[0]}</div>
-              <div className="num" style={{ fontSize: '34px' }}>
-                {p.name}
+        <div className="card big home-plan-hero">
+          <div className="hero-top">
+            <div className="hero-copy">
+              <div className="hero-greet">
+                <span className="hero-greet-dot" />
+                Welcome back, {s.name.split(' ')[0]}
               </div>
-              <span
-                className={`tag ${st[1]}`}
-                style={{ display: 'inline-block', marginTop: '4px' }}
-              >
-                {st[0]}
-              </span>
+              <div className="num">{p.name}</div>
+              <div className="row" style={{ gap: '8px', marginTop: '6px' }}>
+                <span className={`tag ${st[1]}`}>{st[0]}</span>
+                {open && <span className="tag gn">Inside · Seat {open.seat}</span>}
+              </div>
             </div>
             <RingChart daysLeft={d} totalDays={p.days} />
           </div>
 
-          <div className="row" style={{ gap: '26px', marginTop: '16px' }}>
-            <div>
+          <div className="hero-prog-wrap">
+            <div className="hero-prog-meta">
+              <span>Membership cycle</span>
+              <b>
+                {Math.max(0, d)} of {totalDays} days remaining ({progressPct}%)
+              </b>
+            </div>
+            <div className="hero-prog-track">
+              <div className="hero-prog-fill" style={{ width: `${progressPct}%` }} />
+            </div>
+          </div>
+
+          <div className="hero-specs">
+            <div className="hero-spec">
               <div className="lb">Plan ends</div>
               <b>{s.end}</b>
             </div>
-            <div>
+            <div className="hero-spec">
               <div className="lb">Seat</div>
               <b>{open ? open.seat : s.seat || 'Any (QR scan)'}</b>
             </div>
-            <div>
+            <div className="hero-spec">
               <div className="lb">Time slot</div>
-              <b>
-                {s.timeSlot || `${sh.n}, ${sh.s}:00 to ${sh.e}:00`}
-              </b>
+              <b>{s.timeSlot || `${sh.n}, ${sh.s}:00 – ${sh.e}:00`}</b>
             </div>
           </div>
         </div>
 
-        <div className="card">
-          <div
-            className="row"
-            style={{ flexWrap: 'nowrap', marginBottom: '6px' }}
-          >
+        <div className="card stu-profile-card">
+          <div className="stu-profile-head">
             <Avatar person={s} large={true} />
-            <div>
-              <b style={{ fontSize: '17px' }}>{s.name}</b>
-              <div style={{ color: 'var(--mu)' }}>Student ID {s.uid}</div>
+            <div className="stu-profile-id">
+              <b>{s.name}</b>
+              <div className="row" style={{ gap: '6px', marginTop: '4px' }}>
+                <span className="stu-id-badge">ID · {s.uid}</span>
+                <span className="stu-id-badge muted">Joined {s.start}</span>
+              </div>
             </div>
           </div>
-          <div className="kv">
-            <span>Mobile</span>
-            <b className="t">{s.phone}</b>
-          </div>
-          <div className="kv">
-            <span>Email</span>
-            <b className="t">{s.email || '-'}</b>
-          </div>
-          <div className="kv">
-            <span>Address</span>
-            <b className="t">{s.addr || '-'}</b>
-          </div>
-          <div className="kv">
-            <span>ID proof</span>
-            <b className="t">{s.idProof || '-'}</b>
-          </div>
-          <div className="kv">
-            <span>Joined</span>
-            <b className="t">{s.start}</b>
+
+          <div className="stu-info-list">
+            <div className="kv">
+              <span>Plan</span>
+              <b className="t" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                {p.name}
+                <span className={`tag ${st[1]}`} style={{ padding: '2px 8px', fontSize: '11px' }}>
+                  {st[0]}
+                </span>
+              </b>
+            </div>
+            <div className="kv">
+              <span>Expires on</span>
+              <b
+                className="t"
+                style={
+                  d < 0
+                    ? { color: 'var(--rd)' }
+                    : d <= 7
+                    ? { color: 'var(--am)' }
+                    : undefined
+                }
+              >
+                {s.end}{' '}
+                <small style={{ color: 'var(--mu)', fontWeight: 600 }}>
+                  ({d < 0 ? `${Math.abs(d)}d overdue` : `${d}d left`})
+                </small>
+              </b>
+            </div>
+            <div className="kv">
+              <span>Mobile</span>
+              <b className="t">{s.phone}</b>
+            </div>
+            <div className="kv">
+              <span>Email</span>
+              <b className="t">{s.email || '-'}</b>
+            </div>
+            <div className="kv">
+              <span>Address</span>
+              <b className="t">{s.addr || '-'}</b>
+            </div>
+            <div className="kv">
+              <span>ID proof</span>
+              <b className="t">{s.idProof || '-'}</b>
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="cols">
-        <div className="card">
-          <h2>Today</h2>
-          <div className={`al ${open ? 'gn' : 'am'}`}>
+      <div className="cols home-lower-cols">
+        <div className="card home-panel">
+          <div className="card-head home-panel-head">
+            <div style={{ minWidth: 0 }}>
+              <h2>Today&apos;s Session</h2>
+              <div className="att-sub">Live hall attendance &amp; summary</div>
+            </div>
+            <span className={`tag ${open ? 'gn' : 'am'}`} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+              {open ? 'Checked in' : 'Not checked in'}
+            </span>
+          </div>
+
+          <div className={`al ${open ? 'gn' : 'am'} home-session-alert`}>
             {open
-              ? `You are inside since ${tm(open.in)} on seat ${open.seat}`
-              : 'You are not checked in'}
+              ? `Inside since ${tm(open.in)} on seat ${open.seat}`
+              : 'Scan a seat QR code to check in.'}
           </div>
-          <div className="kv">
-            <span>Days present this month</span>
-            <b>{daysPresent}</b>
+
+          <div className="mini-stat-grid">
+            <div className="mini-stat-box">
+              <span>Days present</span>
+              <b>{daysPresent}</b>
+              <small>This month</small>
+            </div>
+            <div className="mini-stat-box">
+              <span>Study hours</span>
+              <b>{hrs.toFixed(1)}h</b>
+              <small>This month</small>
+            </div>
           </div>
-          <div className="kv">
-            <span>Hours this month</span>
-            <b>{hrs.toFixed(1)}</b>
-          </div>
+
           <button
             type="button"
-            className="b"
-            style={{ marginTop: '12px' }}
+            className="b home-panel-cta"
             onClick={() => setView('scan')}
           >
-            Open scanner
+            <NavIcon name="scan" />
+            <span>{open ? 'Check out / Switch seat' : 'Open QR scanner'}</span>
           </button>
         </div>
 
-        <div className="card">
-          <h2>My extras</h2>
-          {allAddons.length > 0 ? (
-            allAddons.map((a, idx) => {
-              const active = isAddonActive(a);
-              return (
-                <div className="li" key={idx}>
-                  <div className="g">
-                    <b>
-                      {getPlan(state.plans, a.plan)?.name}
-                      {a.unit ? ` #${a.unit}` : ''}
-                    </b>
-                    <small>
-                      {active
-                        ? a.oneTime || !a.end
-                          ? 'One-time (Active)'
-                          : `Valid till ${a.end}`
-                        : `Expired on ${a.end}`}
-                    </small>
+        <div className="card home-panel">
+          <div className="card-head home-panel-head">
+            <div style={{ minWidth: 0 }}>
+              <h2>My Add-on Plans</h2>
+              <div className="att-sub">Lockers, cabins &amp; facilities</div>
+            </div>
+            <span className="count-pill">{allAddons.length} active</span>
+          </div>
+
+          <div className="home-extras-list">
+            {allAddons.length > 0 ? (
+              allAddons.map((a, idx) => {
+                const active = isAddonActive(a);
+                return (
+                  <div className="extra-item-row" key={idx}>
+                    <div className="extra-item-ic">
+                      <NavIcon name="plan" />
+                    </div>
+                    <div className="g">
+                      <b>
+                        {getPlan(state.plans, a.plan)?.name}
+                        {a.unit ? ` #${a.unit}` : ''}
+                      </b>
+                      <small>
+                        {active
+                          ? a.oneTime || !a.end
+                            ? 'One-time (Active)'
+                            : `Valid till ${a.end}`
+                          : `Expired on ${a.end}`}
+                      </small>
+                    </div>
+                    <span className={`tag ${active ? 'gn' : 'rd'}`}>
+                      {active ? 'Active' : 'Expired'}
+                    </span>
                   </div>
-                  <span className={`tag ${active ? 'gn' : 'rd'}`}>
-                    {active ? 'Active' : 'Expired'}
-                  </span>
-                </div>
-              );
-            })
-          ) : (
-            <div className="empty">No extra plans yet.</div>
-          )}
+                );
+              })
+            ) : (
+              <div className="empty home-addon-empty">No add-on plans yet.</div>
+            )}
+          </div>
+
           <button
             type="button"
-            className="b s"
-            style={{ marginTop: '10px' }}
+            className="b s home-panel-cta"
             onClick={() => setView('extra')}
           >
-            Get a locker or add-on
+            <NavIcon name="plan" />
+            <span>Browse Add Plans</span>
           </button>
         </div>
       </div>

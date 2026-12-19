@@ -1,37 +1,44 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
-import { getSeatRow, makeSeatQrValue } from '../../utils/library';
+import { getSeatRow } from '../../utils/library';
 import { downloadAllSeatQrsPdf } from '../../utils/seatQrPdf';
-import { QrCode, downloadQrPng } from '../common/QrCode';
+import { SeatMap } from '../common/SeatMap';
 import { DownloadIcon, NavIcon } from '../common/Icons';
 
 export function SeatsView() {
   const {
     state,
     openSeatLayoutModal,
+    openProfileModal,
+    adminCheckInOut,
     showToast,
   } = useLibrary();
 
-  const [rowFilter, setRowFilter] = useState('all');
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'free' | 'taken'
+  const [inspected, setInspected] = useState(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
-  const currentRows = [...new Set(state.seats.map((q) => getSeatRow(q)))];
+  const currentRows = useMemo(
+    () => [...new Set(state.seats.map((q) => getSeatRow(q)))],
+    [state.seats]
+  );
   const currentCols = state.seatsPerRow || 6;
   const totalPdfPages = Math.max(1, Math.ceil(state.seats.length / 20));
 
-  const visibleSeats =
-    rowFilter === 'all'
-      ? state.seats
-      : state.seats.filter((q) => getSeatRow(q) === rowFilter);
+  const liveAtts = state.att.filter((x) => !x.out && x.seat);
+  const occupiedSet = new Set(liveAtts.map((x) => x.seat));
+  const occupiedCount = occupiedSet.size;
+  const freeCount = Math.max(0, state.seats.length - occupiedCount);
+  const occPct = state.seats.length
+    ? Math.round((occupiedCount / state.seats.length) * 100)
+    : 0;
 
-  const handleCopyQr = async (seat, qrVal) => {
-    try {
-      await navigator.clipboard.writeText(qrVal);
-      showToast(`Copied QR code for Seat ${seat}`);
-    } catch {
-      showToast(`QR code: ${qrVal}`);
-    }
-  };
+  const inspectedAtt = inspected
+    ? liveAtts.find((x) => x.seat === inspected.seat) || null
+    : null;
+  const inspectedStudent = inspectedAtt
+    ? state.students.find((s) => s.id === inspectedAtt.sid) || null
+    : null;
 
   const handleDownloadAllPdf = async () => {
     if (downloadingPdf) return;
@@ -50,7 +57,8 @@ export function SeatsView() {
 
   return (
     <>
-      <div className="att-kpis no-print">
+      {/* Clean 3-Card Live Seat Summary */}
+      <div className="att-kpis seat-kpis no-print">
         <div className="att-stat-card">
           <div className="att-stat-ic nv">
             <NavIcon name="seat" />
@@ -59,7 +67,7 @@ export function SeatsView() {
             <span>Total seats</span>
             <b>{state.seats.length}</b>
             <small>
-              {state.seats[0] || 'A1'} to {state.seats[state.seats.length - 1] || 'A1'}
+              {currentRows.length} rows × {currentCols} cols
             </small>
           </div>
         </div>
@@ -69,54 +77,60 @@ export function SeatsView() {
             <NavIcon name="dash" />
           </div>
           <div className="att-stat-body">
-            <span>Rows × Columns</span>
-            <b>
-              {currentRows.length}{' '}
-              <small className="att-cap">× {currentCols}</small>
-            </b>
-            <small>
-              Rows {currentRows[0] || 'A'}–{currentRows[currentRows.length - 1] || 'A'} · {currentCols} seats per row
-            </small>
+            <span>Free now</span>
+            <b>{freeCount}</b>
+            <small>Ready to sit</small>
           </div>
         </div>
 
         <div className="att-stat-card">
           <div className="att-stat-ic ac">
-            <NavIcon name="att" />
+            <NavIcon name="stu" />
           </div>
           <div className="att-stat-body">
-            <span>A4 QR PDF layout</span>
+            <span>Occupied</span>
             <b>
-              {totalPdfPages}{' '}
-              <small className="att-cap">A4 page{totalPdfPages > 1 ? 's' : ''}</small>
+              {occupiedCount}{' '}
+              <small className="att-cap">({occPct}%)</small>
             </b>
-            <small>4 per row · 5 rows (20 QRs) per page</small>
+            <small>Live sitting now</small>
           </div>
         </div>
       </div>
 
-      <div className="bar2 no-print" style={{ justifyContent: 'space-between' }}>
-        <div className="chips">
+      {/* Sleek Responsive Action Toolbar */}
+      <div className="seat-toolbar no-print">
+        <div className="seat-seg" role="tablist" aria-label="Filter seats">
           <button
             type="button"
-            className={`fc ${rowFilter === 'all' ? 'on' : ''}`}
-            onClick={() => setRowFilter('all')}
+            role="tab"
+            aria-selected={filterMode === 'all'}
+            className={filterMode === 'all' ? 'on' : ''}
+            onClick={() => setFilterMode('all')}
           >
-            All <b>{state.seats.length}</b>
+            All <span>{state.seats.length}</span>
           </button>
-          {currentRows.map((r) => (
-            <button
-              key={r}
-              type="button"
-              className={`fc ${rowFilter === r ? 'on' : ''}`}
-              onClick={() => setRowFilter(r)}
-            >
-              Row {r}
-            </button>
-          ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterMode === 'free'}
+            className={filterMode === 'free' ? 'on' : ''}
+            onClick={() => setFilterMode('free')}
+          >
+            Free <span>{freeCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterMode === 'taken'}
+            className={filterMode === 'taken' ? 'on' : ''}
+            onClick={() => setFilterMode('taken')}
+          >
+            Occupied <span>{occupiedCount}</span>
+          </button>
         </div>
 
-        <div className="row">
+        <div className="seat-actions">
           <button
             type="button"
             className="b s"
@@ -124,7 +138,7 @@ export function SeatsView() {
             onClick={handleDownloadAllPdf}
           >
             <DownloadIcon />
-            {downloadingPdf ? 'Generating PDF...' : 'Download All QRs PDF (A4)'}
+            <span>{downloadingPdf ? 'Generating...' : 'Download QRs (PDF)'}</span>
           </button>
           <button
             type="button"
@@ -136,56 +150,77 @@ export function SeatsView() {
         </div>
       </div>
 
-      <div className="card print-area">
-        <div className="card-head no-print">
+      {/* Live Study Hall Seat Chart */}
+      <div className="card seat-only-card">
+        <div className="card-head seat-card-head">
           <div>
-            <h2>Seat QR Codes ({visibleSeats.length})</h2>
+            <h2>Live Seat Chart</h2>
             <div className="att-sub">
-              4 stickers per row · Print all together cleanly in A4 PDF format
+              Tap any seat to inspect live student occupancy · Green = Free, Red = Occupied
             </div>
+          </div>
+          <div className="hist-summary-pills">
+            <span className="hist-stat-pill gn">{freeCount} Free</span>
+            <span className="hist-stat-pill rd">{occupiedCount} Sitting</span>
           </div>
         </div>
 
-        <div className="qr-grid">
-          {visibleSeats.map((q) => {
-            const qrVal = makeSeatQrValue(q, state.qrSecret);
-            const rowLabel = getSeatRow(q);
-            return (
-              <div key={q} className="qr-card">
-                <div className="qr-card-head">
-                  <b>Seat {q}</b>
-                  <span className="qr-row-pill">Row {rowLabel}</span>
-                </div>
-
-                <div className="qr-frame">
-                  <QrCode value={qrVal} size={132} />
-                </div>
-
-                <div className="qr-scan-hint">Scan for Entry / Exit</div>
-
-                <div
-                  className="row no-print"
-                  style={{ width: '100%', gap: '8px' }}
-                >
+        {inspected && (
+          <div className="seat-inspect-bar">
+            <div className="seat-inspect-info">
+              <span className={`tag ${inspected.isOccupied ? 'rd' : 'gn'}`}>
+                Seat {inspected.seat} · {inspected.isOccupied ? 'Occupied' : 'Free'}
+              </span>
+              {inspected.isOccupied ? (
+                <span>
+                  <b>{inspectedStudent ? inspectedStudent.name : 'Student'}</b>
+                  {inspected.since ? ` · Since ${inspected.since}` : ''}
+                  {inspected.exitTime ? ` · Exit ${inspected.exitTime}` : ''}
+                </span>
+              ) : (
+                <span className="mu">No one is sitting at this desk right now.</span>
+              )}
+            </div>
+            <div className="row" style={{ gap: '8px', flexWrap: 'nowrap' }}>
+              {inspectedStudent && (
+                <>
                   <button
                     type="button"
-                    className="b s sm qr-act-btn"
-                    onClick={() => downloadQrPng(qrVal, `seat-${q}-qr.png`)}
+                    className="b s sm"
+                    onClick={() => openProfileModal(inspectedStudent.id)}
                   >
-                    Download PNG
+                    Profile
                   </button>
                   <button
                     type="button"
-                    className="b s sm qr-act-btn"
-                    onClick={() => handleCopyQr(q, qrVal)}
+                    className="b sm"
+                    onClick={() => {
+                      adminCheckInOut('out', inspectedStudent.phone, inspected.seat);
+                      setInspected(null);
+                    }}
                   >
-                    Copy
+                    Check out
                   </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                </>
+              )}
+              <button
+                type="button"
+                className="b s sm"
+                onClick={() => setInspected(null)}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+
+        <SeatMap
+          liveOnly={true}
+          clickable={false}
+          filterMode={filterMode}
+          inspectedSeat={inspected?.seat || null}
+          onSeatInspect={(info) => setInspected(info)}
+        />
       </div>
     </>
   );

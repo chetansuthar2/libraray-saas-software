@@ -115,7 +115,7 @@ export function WalkInView() {
             <NavIcon name="seat" />
           </div>
           <div className="att-stat-body">
-            <span>Empty seats right now</span>
+            <span>Empty seats</span>
             <b>
               {emptySeatsCount}{' '}
               <small className="att-cap">/ {state.seats.length}</small>
@@ -131,7 +131,7 @@ export function WalkInView() {
             <NavIcon name="walk" />
           </div>
           <div className="att-stat-body">
-            <span>1-Day passes active</span>
+            <span>Active passes</span>
             <b>{seatedNow.length}</b>
             <small>{todayWalkins.length} pass(es) issued today</small>
           </div>
@@ -142,7 +142,7 @@ export function WalkInView() {
             <NavIcon name="rev" />
           </div>
           <div className="att-stat-body">
-            <span>1-Day collection today</span>
+            <span>Today&apos;s fee</span>
             <b>{inr(walkinIncomeToday)}</b>
             <small>
               {selectedPlan
@@ -155,11 +155,11 @@ export function WalkInView() {
 
       <div className="walk-grid">
         <div className="card">
-          <div className="card-head">
-            <div>
-              <h2>Live Hall Seats (Sitting Status)</h2>
+          <div className="card-head walk-head">
+            <div style={{ minWidth: 0 }}>
+              <h2>Live Hall Seats</h2>
               <div className="att-sub">
-                See which seats have someone sitting right now vs empty seats
+                Live sitting status vs empty desks
               </div>
             </div>
             <span className="count-pill">{emptySeatsCount} empty</span>
@@ -297,7 +297,7 @@ export function WalkInView() {
           <span className="count-pill">{todayWalkins.length} today</span>
         </div>
 
-        <div className="tw">
+        <div className="tw walk-desk-tw">
           <table>
             <thead>
               <tr>
@@ -374,6 +374,65 @@ export function WalkInView() {
               )}
             </tbody>
           </table>
+        </div>
+
+        <div className="walk-mob-cards">
+          {todayWalkins.length > 0 ? (
+            todayWalkins.map((w) => (
+              <div className="walk-mob-card" key={w.id}>
+                <div className="walk-mob-top">
+                  <div style={{ minWidth: 0 }}>
+                    <b>{w.name}</b>
+                    {w.phone && <span className="walk-mob-phone">{w.phone}</span>}
+                  </div>
+                  {w.status === 'seated' ? (
+                    <span className="tag gn">Inside</span>
+                  ) : (
+                    <span className="tag">
+                      Left {w.checkOut ? tm(w.checkOut) : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="walk-mob-meta">
+                  <span className="stu-slot-pill">
+                    {w.planName || `${SH[w.shift]?.n || 'Full day'}`}
+                  </span>
+                  <span className="walk-mob-dot">·</span>
+                  <span>Entry {tm(w.checkIn)}</span>
+                  <span className="walk-mob-fee">
+                    {inr(w.amt)} <small>{w.mode}</small>
+                  </span>
+                </div>
+                {(w.status === 'seated' || w.payId) && (
+                  <div className="walk-mob-actions">
+                    {w.status === 'seated' && (
+                      <button
+                        type="button"
+                        className="b sm"
+                        onClick={() => releaseWalkIn(w.id)}
+                      >
+                        Mark left
+                      </button>
+                    )}
+                    {w.payId && (
+                      <button
+                        type="button"
+                        className="b s sm"
+                        onClick={() => openReceipt(w.payId)}
+                      >
+                        Receipt
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))
+          ) : (
+            <div className="walk-mob-empty">
+              <NavIcon name="walk" />
+              <span>No 1-day passes issued today yet.</span>
+            </div>
+          )}
         </div>
       </div>
     </>

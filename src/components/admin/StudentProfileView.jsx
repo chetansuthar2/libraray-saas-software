@@ -23,6 +23,7 @@ import { UserIcon, LockIcon, NavIcon, ShareIcon } from '../common/Icons';
 export function StudentProfileView() {
   const {
     state,
+    activeTenant,
     profileStudentId,
     setView,
     renewStudent,
@@ -79,30 +80,30 @@ export function StudentProfileView() {
   const totalPaid = history.reduce((sum, pay) => sum + pay.amt, 0);
 
   const loginWhatsAppUrl = `https://wa.me/91${s.phone}?text=${encodeURIComponent(
-    buildFormattedLoginText(s, p.name, window.location.origin)
+    buildFormattedLoginText(s, p.name, window.location.origin, activeTenant)
   )}`;
 
   const handleNativeShare = async (pay) => {
     const payPlan = state.plans.find((pl) => pl.name === pay.plan) || p;
-    const receiptText = buildFormattedReceiptEmail(pay, s);
+    const receiptText = buildFormattedReceiptEmail(pay, s, activeTenant);
 
     if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
-      downloadReceiptPdf(pay, s, payPlan);
+      downloadReceiptPdf(pay, s, payPlan, activeTenant);
       showToast('Device share not supported in this browser — PDF downloaded');
       return;
     }
 
     try {
-      const pdfFile = getReceiptPdfFile(pay, s, payPlan);
+      const pdfFile = getReceiptPdfFile(pay, s, payPlan, activeTenant);
       if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
         await navigator.share({
-          title: `Library Receipt #${pay.id}`,
+          title: `${activeTenant?.name || 'Library'} Receipt #${pay.id}`,
           text: receiptText,
           files: [pdfFile],
         });
       } else {
         await navigator.share({
-          title: `Library Receipt #${pay.id}`,
+          title: `${activeTenant?.name || 'Library'} Receipt #${pay.id}`,
           text: receiptText,
         });
       }
@@ -110,12 +111,12 @@ export function StudentProfileView() {
       if (err?.name === 'AbortError') return;
       try {
         await navigator.share({
-          title: `Library Receipt #${pay.id}`,
+          title: `${activeTenant?.name || 'Library'} Receipt #${pay.id}`,
           text: receiptText,
         });
       } catch (err2) {
         if (err2?.name !== 'AbortError') {
-          downloadReceiptPdf(pay, s, payPlan);
+          downloadReceiptPdf(pay, s, payPlan, activeTenant);
           showToast('Could not open device share — PDF downloaded');
         }
       }
@@ -135,7 +136,7 @@ export function StudentProfileView() {
           <Avatar person={s} large={true} />
           <div>
             <div className="row" style={{ gap: '10px' }}>
-              <h2 style={{ margin: 0, fontSize: '22px', fontFamily: 'Fraunces, Georgia, serif' }}>
+              <h2 style={{ margin: 0, fontSize: '22px', fontFamily: "'Outfit', 'Plus Jakarta Sans', sans-serif" }}>
                 {s.name}
               </h2>
               <span className={`tag ${st[1]}`}>{st[0]}</span>
