@@ -169,19 +169,82 @@ export const getSeatRow = (seat) => {
 export const makeSeatQrValue = (seat, qrSecret) =>
   `LIBRAONE:SEAT:${seat}:${qrSecret}`;
 
+export function makeSeatQrUrl(seat, qrSecret, tenantId = '', origin = '') {
+  const cleanSeat = String(seat || '').trim().toUpperCase();
+  const cleanSecret = String(qrSecret || '').trim();
+  const base =
+    origin ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : '');
+  if (!base) return makeSeatQrValue(cleanSeat, cleanSecret);
+  const params = new URLSearchParams();
+  params.set('s', cleanSeat);
+  params.set('k', cleanSecret);
+  if (tenantId) params.set('t', String(tenantId).trim());
+  return `${base}/?${params.toString()}`;
+}
+
 export const makeDeskQrValue = (code) => `LIBRAONE:DESK:${code}`;
+
+export function extractQrFromUrl(search = '') {
+  const rawSearch = String(search || '').trim();
+  if (!rawSearch) return null;
+  const query = rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch;
+  if (!query) return null;
+  const params = new URLSearchParams(query);
+  const qr = params.get('qr');
+  if (qr) return qr.trim();
+
+  const seat = (params.get('s') || params.get('seat') || '').trim().toUpperCase();
+  const secret = (params.get('k') || params.get('secret') || '').trim();
+  const tenantId = (params.get('t') || params.get('tenant') || '').trim();
+  if (seat && secret) {
+    return tenantId ? `${makeSeatQrValue(seat, secret)}::T:${tenantId}` : makeSeatQrValue(seat, secret);
+  }
+  return null;
+}
 
 export function parseQrPayload(rawText) {
   const raw = String(rawText || '').trim();
   if (!raw) return null;
 
+  // Handle full URLs (from phone camera scans) or query strings
+  if (/^https?:\/\//i.test(raw) || raw.startsWith('?')) {
+    try {
+      const search = raw.startsWith('?') ? raw : new URL(raw).search;
+      const params = new URLSearchParams(search);
+      const tenantId = (params.get('t') || params.get('tenant') || '').trim();
+      const qrParam = params.get('qr');
+      if (qrParam) {
+        const inner = parseQrPayload(qrParam);
+        if (inner) return { ...inner, tenantId: inner.tenantId || tenantId };
+      }
+      const seat = (params.get('s') || params.get('seat') || '').trim().toUpperCase();
+      const secret = (params.get('k') || params.get('secret') || '').trim();
+      if (seat && secret) {
+        return {
+          type: 'seat',
+          seat,
+          secret,
+          tenantId,
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // Handle canonical string with optional ::T:tenantId suffix
   if (raw.startsWith('LIBRAONE:SEAT:')) {
-    const parts = raw.split(':');
+    const [mainPart, tenantPart] = raw.split('::T:');
+    const parts = mainPart.split(':');
     if (parts.length >= 4) {
       return {
         type: 'seat',
         seat: parts[2].trim().toUpperCase(),
         secret: parts.slice(3).join(':').trim(),
+        tenantId: (tenantPart || '').trim(),
       };
     }
   }
@@ -189,12 +252,12 @@ export function parseQrPayload(rawText) {
   if (raw.startsWith('LIBRAONE:DESK:')) {
     const code = raw.slice('LIBRAONE:DESK:'.length).trim();
     if (/^\d{6}$/.test(code)) {
-      return { type: 'desk', code };
+      return { type: 'desk', code, tenantId: '' };
     }
   }
 
   if (/^\d{6}$/.test(raw)) {
-    return { type: 'desk', code: raw };
+    return { type: 'desk', code: raw, tenantId: '' };
   }
 
   return null;

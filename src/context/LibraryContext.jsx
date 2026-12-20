@@ -18,6 +18,7 @@ import {
   W,
   curW,
   generateSeats,
+  extractQrFromUrl,
   parseQrPayload,
   getOccupant,
   defaultTimeSlotForShift,
@@ -28,15 +29,21 @@ import {
   RESOLVED_RETENTION_MS,
 } from '../utils/library';
 import {
+  SAAS_REGISTRY_KEY,
+  SAAS_SESSION_KEY,
   createBlankTenantData,
   deleteTenantStorage,
   findStudentAcrossTenants,
   getSaasPlan,
   getTenantEffectiveStatus,
+  getTenantStorageKey,
+  loadPendingQr,
   loadSaasRegistry,
   loadSaasSession,
   loadTenantState,
   makePrefix,
+  normalizeTenantState,
+  savePendingQr,
   saveSaasRegistry,
   saveSaasSession,
   saveTenantState,
@@ -86,6 +93,12 @@ export function LibraryProvider({ children }) {
   const [profileStudentId, setProfileStudentId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [tick, setTick] = useState(0);
+  const [pendingQr, setPendingQrState] = useState(() => {
+    const fromUrl =
+      typeof window !== 'undefined' ? extractQrFromUrl(window.location.search) : null;
+    return fromUrl || loadPendingQr();
+  });
+  const [qrResultPopup, setQrResultPopup] = useState(null);
   const [theme, setTheme] = useState(() => {
     try {
       const saved = localStorage.getItem('lib3_theme');
@@ -97,6 +110,79 @@ export function LibraryProvider({ children }) {
   });
   const toastTimer = useRef(null);
   const lastMonthRef = useRef(today().slice(0, 7));
+
+  const setPendingQr = useCallback((val) => {
+    const clean = val ? String(val).trim() : null;
+    setPendingQrState(clean);
+    savePendingQr(clean);
+  }, []);
+
+  const clearPendingQr = useCallback(() => {
+    setPendingQrState(null);
+    savePendingQr(null);
+  }, []);
+
+  // Capture QR query parameters from phone camera scan & clean browser URL bar
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const fromUrl = extractQrFromUrl(window.location.search);
+      if (fromUrl) {
+        setPendingQr(fromUrl);
+        setQrResultPopup(null);
+        const cleanUrl = window.location.pathname + (window.location.hash || '');
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    };
+    syncFromUrl();
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, [setPendingQr]);
+
+  // Keep session, registry, and tenant attendance synced across browser tabs
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (!e.key) return;
+      if (e.key === SAAS_SESSION_KEY) {
+        const nextSess = loadSaasSession();
+        setSession(nextSess);
+        if (!nextSess) {
+          setState((prev) => ({ ...prev, sess: null }));
+        } else {
+          const reg = loadSaasRegistry();
+          const targetTenant = nextSess.tenantId
+            ? reg.tenants.find((t) => t.id === nextSess.tenantId)
+            : null;
+          if (targetTenant) {
+            setActiveTenantId(targetTenant.id);
+            const tState = loadTenantState(targetTenant);
+            setState({ ...tState, sess: nextSess });
+          } else {
+            setState((prev) => ({ ...prev, sess: nextSess }));
+          }
+        }
+        return;
+      }
+      if (e.key === SAAS_REGISTRY_KEY) {
+        setSaasRegistry(loadSaasRegistry());
+        return;
+      }
+      if (activeTenantId && e.key === getTenantStorageKey(activeTenantId) && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          const reg = loadSaasRegistry();
+          const tenantObj = reg.tenants.find((t) => t.id === activeTenantId);
+          const norm = normalizeTenantState(parsed, tenantObj);
+          if (norm) {
+            setState((prev) => ({ ...norm, sess: prev.sess }));
+          }
+        } catch {
+          // ignore corrupted cross-tab payload
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [activeTenantId]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -216,6 +302,19 @@ export function LibraryProvider({ children }) {
     }, 2800);
   }, []);
 
+  // Automatically route scanned QR to student panel (or warn if signed in as admin)
+  useEffect(() => {
+    if (!pendingQr || !state.sess) return;
+    if (state.sess.role === 'student') {
+      if (view !== 'home' && view !== 'scan') {
+        setViewState('home');
+      }
+      return;
+    }
+    showToast('Signed in as Admin. Log in as a Student to mark Seat QR Entry/Exit.');
+    clearPendingQr();
+  }, [pendingQr, state.sess, view, showToast, clearPendingQr]);
+
   const closeModal = useCallback(() => setModal(null), []);
 
   const setView = useCallback((nextView) => {
@@ -228,9 +327,15 @@ export function LibraryProvider({ children }) {
     return hourOverride ?? new Date().getHours();
   }, [hourOverride]);
 
-  const currentStudent = state.sess?.role === 'student'
-    ? state.students.find((s) => s.id === state.sess.id) || null
-    : null;
+  const currentStudent =
+    state.sess?.role === 'student'
+      ? state.students.find(
+          (s) =>
+            s.id === state.sess.id ||
+            (state.sess.uid && s.uid === state.sess.uid) ||
+            (state.sess.phone && s.phone === state.sess.phone)
+        ) || null
+      : null;
 
   const login = useCallback(
     (username, password, roleOverride) => {
@@ -290,7 +395,13 @@ export function LibraryProvider({ children }) {
       const enterTenantAsStudent = (tenant, stu) => {
         const tState = loadTenantState(tenant);
         const plan = getPlan(tState.plans, stu.plan);
-        const stuSess = { role: 'student', tenantId: tenant.id, id: stu.id };
+        const stuSess = {
+          role: 'student',
+          tenantId: tenant.id,
+          id: stu.id,
+          uid: stu.uid,
+          phone: stu.phone,
+        };
         setLoginRole('student');
         setActiveTenantId(tenant.id);
         setSession(stuSess);
@@ -356,11 +467,13 @@ export function LibraryProvider({ children }) {
   const logout = useCallback(() => {
     setSession(null);
     setState((prev) => ({ ...prev, sess: null }));
+    clearPendingQr();
+    setQrResultPopup(null);
     setModal(null);
     setSaasModal(null);
     setPick(null);
     setSaasVersion((v) => v + 1);
-  }, []);
+  }, [clearPendingQr]);
 
   const resetData = useCallback(() => {
     if (!activeTenant) return;
@@ -1328,6 +1441,12 @@ export function LibraryProvider({ children }) {
         return { ok: false, message: msg };
       }
 
+      if (parsed.tenantId && activeTenant?.id && parsed.tenantId !== activeTenant.id) {
+        const msg = 'This QR code belongs to a different library';
+        showToast(msg);
+        return { ok: false, message: msg };
+      }
+
       let targetSeat = fallbackSeat || s.seat || state.seats[0] || '';
       if (parsed.type === 'seat') {
         if (parsed.secret !== state.qrSecret) {
@@ -1406,7 +1525,7 @@ export function LibraryProvider({ children }) {
       showToast(msg);
       return { ok: true, action: 'in', seat: targetSeat, timestamp: now, message: msg };
     },
-    [currentStudent, state.qrSecret, state.seats, state.att, state.plans, getHour, showToast]
+    [currentStudent, activeTenant, state.qrSecret, state.seats, state.att, state.plans, getHour, showToast]
   );
 
   const studentCheckInOut = useCallback(
@@ -1851,6 +1970,11 @@ export function LibraryProvider({ children }) {
     tick,
     theme,
     toggleTheme,
+    pendingQr,
+    setPendingQr,
+    clearPendingQr,
+    qrResultPopup,
+    setQrResultPopup,
     currentStudent,
     login,
     demoLogin,

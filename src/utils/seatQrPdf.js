@@ -1,13 +1,13 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { makeSeatQrValue } from './library';
+import { makeSeatQrUrl, makeSeatQrValue } from './library';
 
 /**
  * Generates an A4 multi-page PDF containing QR sticker cards for all seats.
  * Layout: 4 columns per row, 5 rows per A4 portrait page (20 seats/page),
  * with generous margins so cards never split or overlap across pages.
  */
-export async function downloadAllSeatQrsPdf(seats, qrSecret) {
+export async function downloadAllSeatQrsPdf(seats, qrSecret, tenantId = '') {
   if (!Array.isArray(seats) || seats.length === 0) return;
 
   const doc = new jsPDF({
@@ -32,8 +32,9 @@ export async function downloadAllSeatQrsPdf(seats, qrSecret) {
   // Generate high-res QR PNG data URLs for all seats upfront
   const qrImages = await Promise.all(
     seats.map(async (seat) => {
+      const qrUrl = makeSeatQrUrl(seat, qrSecret, tenantId);
       const payload = makeSeatQrValue(seat, qrSecret);
-      const dataUrl = await QRCode.toDataURL(payload, {
+      const dataUrl = await QRCode.toDataURL(qrUrl, {
         width: 300,
         margin: 1,
         errorCorrectionLevel: 'M',

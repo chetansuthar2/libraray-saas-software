@@ -14,6 +14,7 @@ import {
 
 export const SAAS_REGISTRY_KEY = 'lib_saas_registry_v1';
 export const SAAS_SESSION_KEY = 'lib_saas_session_v1';
+export const PENDING_QR_KEY = 'lib_pending_qr_v1';
 export const TENANT_KEY_PREFIX = 'lib_tenant_';
 
 export const getTenantStorageKey = (tenantId) => `${TENANT_KEY_PREFIX}${tenantId}`;
@@ -376,6 +377,38 @@ export function saveSaasRegistry(registry) {
   }
 }
 
+function readSessionCookie() {
+  try {
+    if (typeof document === 'undefined') return null;
+    const prefix = `${SAAS_SESSION_KEY}=`;
+    const parts = document.cookie.split(';');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        const parsed = JSON.parse(decodeURIComponent(trimmed.slice(prefix.length)));
+        if (parsed && parsed.role) return parsed;
+      }
+    }
+  } catch {
+    // ignore cookie errors
+  }
+  return null;
+}
+
+function writeSessionCookie(session) {
+  try {
+    if (typeof document === 'undefined') return;
+    if (!session) {
+      document.cookie = `${SAAS_SESSION_KEY}=; max-age=0; path=/; SameSite=Lax`;
+    } else {
+      const encoded = encodeURIComponent(JSON.stringify(session));
+      document.cookie = `${SAAS_SESSION_KEY}=${encoded}; max-age=31536000; path=/; SameSite=Lax`;
+    }
+  } catch {
+    // ignore cookie errors
+  }
+}
+
 export function loadSaasSession() {
   try {
     const raw = localStorage.getItem(SAAS_SESSION_KEY);
@@ -386,6 +419,15 @@ export function loadSaasSession() {
   } catch {
     // ignore
   }
+  const fromCookie = readSessionCookie();
+  if (fromCookie) {
+    try {
+      localStorage.setItem(SAAS_SESSION_KEY, JSON.stringify(fromCookie));
+    } catch {
+      // ignore
+    }
+    return fromCookie;
+  }
   return null;
 }
 
@@ -393,6 +435,25 @@ export function saveSaasSession(session) {
   try {
     if (!session) localStorage.removeItem(SAAS_SESSION_KEY);
     else localStorage.setItem(SAAS_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // ignore
+  }
+  writeSessionCookie(session);
+}
+
+export function loadPendingQr() {
+  try {
+    const val = sessionStorage.getItem(PENDING_QR_KEY);
+    return val ? String(val).trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingQr(qrValue) {
+  try {
+    if (!qrValue) sessionStorage.removeItem(PENDING_QR_KEY);
+    else sessionStorage.setItem(PENDING_QR_KEY, String(qrValue).trim());
   } catch {
     // ignore
   }

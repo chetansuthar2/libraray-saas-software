@@ -8,6 +8,7 @@ import { DownloadIcon, NavIcon } from '../common/Icons';
 export function SeatsView() {
   const {
     state,
+    activeTenant,
     openSeatLayoutModal,
     openProfileModal,
     adminCheckInOut,
@@ -44,7 +45,7 @@ export function SeatsView() {
     if (downloadingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadAllSeatQrsPdf(state.seats, state.qrSecret);
+      await downloadAllSeatQrsPdf(state.seats, state.qrSecret, activeTenant?.id);
       showToast(
         `Downloaded A4 PDF with all ${state.seats.length} seat QR codes (${totalPdfPages} page${totalPdfPages > 1 ? 's' : ''})`
       );

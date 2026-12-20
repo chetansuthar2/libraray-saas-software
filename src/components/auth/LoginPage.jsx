@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
-import { getFreeSeats } from '../../utils/library';
+import { getFreeSeats, parseQrPayload } from '../../utils/library';
 import loginHero from '../../assets/login-hero.jpg';
 
 function BrandBookIcon() {
@@ -136,10 +136,12 @@ function ShieldCheckIcon() {
 }
 
 export function LoginPage() {
-  const { state, login } = useLibrary();
+  const { state, login, pendingQr } = useLibrary();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+
+  const pendingParsed = pendingQr ? parseQrPayload(pendingQr) : null;
 
   const freeFullCount = getFreeSeats(
     state.seats,
@@ -259,6 +261,19 @@ export function LoginPage() {
               </div>
 
               <div className="ln-fields">
+                {pendingParsed && (
+                  <div className="ln-qr-banner" role="status">
+                    <strong>
+                      {pendingParsed.type === 'seat'
+                        ? `Seat ${pendingParsed.seat} QR Scanned`
+                        : 'Desk QR Scanned'}
+                    </strong>
+                    <span>
+                      Sign in once to mark Entry / Exit. Your login stays active until you log out.
+                    </span>
+                  </div>
+                )}
+
                 <label className="ln-f" htmlFor="lu">
                   <span>ID, Mobile or Username</span>
                   <div className="ln-input-wrap">

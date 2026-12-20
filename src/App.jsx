@@ -37,6 +37,7 @@ import { PaymentsView } from './components/student/PaymentsView';
 import { ExtrasView } from './components/student/ExtrasView';
 import { HelpView } from './components/student/HelpView';
 import { StudentMobileDock } from './components/student/StudentMobileDock';
+import { QrScanActionModal } from './components/student/QrScanActionModal';
 
 const VIEWS = {
   sa_dash: SuperAdminDashView,
@@ -137,6 +138,7 @@ function LibraryShell() {
         </div>
       </div>
       {role === 'student' && <StudentMobileDock />}
+      {role === 'student' && <QrScanActionModal />}
       <Modal />
       <SuperAdminModals />
       <Toast />
