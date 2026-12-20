@@ -51,6 +51,14 @@ import {
 } from '../utils/saas';
 import { buildFormattedLoginText } from '../utils/receiptPdf';
 import { sendWelcomeStudentEmail, sendTenantWelcomeEmail } from '../utils/emailService';
+import {
+  deleteTenantInDb,
+  fetchDbBootstrap,
+  fetchTenantFromDb,
+  seedDbBootstrap,
+  syncRegistryToDb,
+  syncTenantToDb,
+} from '../utils/dbSync';
 
 const LibraryContext = createContext(null);
 
@@ -110,6 +118,11 @@ export function LibraryProvider({ children }) {
   });
   const toastTimer = useRef(null);
   const lastMonthRef = useRef(today().slice(0, 7));
+  const dbHydratedRef = useRef(false);
+  const skipNextRegistrySyncRef = useRef(false);
+  const skipNextTenantSyncRef = useRef(false);
+  const tenantSyncTimerRef = useRef(null);
+  const registrySyncTimerRef = useRef(null);
 
   const setPendingQr = useCallback((val) => {
     const clean = val ? String(val).trim() : null;
@@ -202,6 +215,15 @@ export function LibraryProvider({ children }) {
 
   useEffect(() => {
     saveSaasRegistry(saasRegistry);
+    if (!dbHydratedRef.current) return;
+    if (skipNextRegistrySyncRef.current) {
+      skipNextRegistrySyncRef.current = false;
+      return;
+    }
+    if (registrySyncTimerRef.current) clearTimeout(registrySyncTimerRef.current);
+    registrySyncTimerRef.current = setTimeout(() => {
+      syncRegistryToDb(saasRegistry);
+    }, 250);
   }, [saasRegistry]);
 
   useEffect(() => {
@@ -211,8 +233,89 @@ export function LibraryProvider({ children }) {
   useEffect(() => {
     if (activeTenantId && state) {
       saveTenantState(activeTenantId, state);
+      if (!dbHydratedRef.current) return;
+      if (skipNextTenantSyncRef.current) {
+        skipNextTenantSyncRef.current = false;
+        return;
+      }
+      if (tenantSyncTimerRef.current) clearTimeout(tenantSyncTimerRef.current);
+      tenantSyncTimerRef.current = setTimeout(() => {
+        tenantSyncTimerRef.current = null;
+        syncTenantToDb(activeTenantId, state);
+      }, 250);
     }
   }, [state, activeTenantId]);
+
+  // Hydrate SaaS registry & tenant databases from MongoDB on startup (or seed if empty)
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const boot = await fetchDbBootstrap();
+      if (!alive || !boot?.ok) return;
+
+      if (!boot.initialized || !boot.registry) {
+        const localReg = loadSaasRegistry();
+        const tenantsData = {};
+        (localReg.tenants || []).forEach((t) => {
+          tenantsData[t.id] = loadTenantState(t);
+        });
+        await seedDbBootstrap(localReg, tenantsData);
+        if (alive) dbHydratedRef.current = true;
+        return;
+      }
+
+      const remoteReg = boot.registry;
+      const remoteTenants = boot.tenantsData || {};
+      saveSaasRegistry(remoteReg);
+      (remoteReg.tenants || []).forEach((t) => {
+        if (remoteTenants[t.id]) {
+          const norm = normalizeTenantState(remoteTenants[t.id], t);
+          if (norm) saveTenantState(t.id, norm);
+        }
+      });
+
+      const curSess = loadSaasSession();
+      const targetTenant =
+        (curSess?.tenantId &&
+          (remoteReg.tenants || []).find((t) => t.id === curSess.tenantId)) ||
+        (remoteReg.tenants || [])[0] ||
+        null;
+
+      skipNextRegistrySyncRef.current = true;
+      setSaasRegistry(remoteReg);
+
+      if (targetTenant) {
+        const rawTenant = remoteTenants[targetTenant.id];
+        const nextTenantState = rawTenant
+          ? normalizeTenantState(rawTenant, targetTenant) || loadTenantState(targetTenant)
+          : loadTenantState(targetTenant);
+        skipNextTenantSyncRef.current = true;
+        setActiveTenantId(targetTenant.id);
+        setState({ ...nextTenantState, sess: curSess || null });
+      }
+
+      dbHydratedRef.current = true;
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Refresh active tenant from MongoDB when tab regains focus (keeps PC admin & phone student synced)
+  useEffect(() => {
+    const refreshOnFocus = async () => {
+      if (!dbHydratedRef.current || !activeTenantId || tenantSyncTimerRef.current) return;
+      const res = await fetchTenantFromDb(activeTenantId);
+      if (!res.ok || !res.data) return;
+      const tenantObj = saasRegistry.tenants.find((t) => t.id === activeTenantId);
+      const norm = normalizeTenantState(res.data, tenantObj);
+      if (!norm) return;
+      skipNextTenantSyncRef.current = true;
+      setState((prev) => ({ ...norm, sess: prev.sess }));
+    };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, [activeTenantId, saasRegistry.tenants]);
 
   // Sync rule-based student reminders & admin expiry notifications whenever students or rules update
   useEffect(() => {
@@ -610,6 +713,9 @@ export function LibraryProvider({ children }) {
 
       const blankData = createBlankTenantData(newTenant, Math.min(seatCount || 24, newTenant.maxSeats));
       saveTenantState(newTenant.id, blankData);
+      if (dbHydratedRef.current) {
+        syncTenantToDb(newTenant.id, blankData);
+      }
 
       setSaasRegistry((prev) => {
         const nextPayments = [...(prev.saasPayments || [])];
@@ -856,6 +962,9 @@ export function LibraryProvider({ children }) {
       const target = saasRegistry.tenants.find((t) => t.id === tenantId);
       if (!target) return;
       deleteTenantStorage(tenantId);
+      if (dbHydratedRef.current) {
+        deleteTenantInDb(tenantId);
+      }
       setSaasRegistry((prev) => ({
         ...prev,
         tenants: prev.tenants.filter((t) => t.id !== tenantId),
