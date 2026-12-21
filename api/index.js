@@ -118,6 +118,101 @@ function getMongoStatus() {
   };
 }
 
+async function syncAccountCollectionsFromRegistry(db, registry) {
+  if (!db || !registry) return;
+  const now = new Date();
+  const sa = registry.superAdmin || {};
+  await db.collection('superadmins').updateOne(
+    { _id: 'main' },
+    {
+      $set: {
+        role: 'superadmin',
+        username: String(sa.username || 'superadmin'),
+        pw: String(sa.pw || ''),
+        name: String(sa.name || 'Main Admin'),
+        email: String(sa.email || ''),
+        platformName: String(registry.platformName || 'Library ERP'),
+        supportPhone: String(registry.supportPhone || ''),
+        updatedAt: now,
+      },
+    },
+    { upsert: true }
+  );
+
+  const tenants = Array.isArray(registry.tenants) ? registry.tenants : [];
+  const activeTenantIds = tenants.map((t) => String(t.id));
+  await db.collection('admins').deleteMany({ _id: { $nin: activeTenantIds } });
+  for (const t of tenants) {
+    if (!t?.id) continue;
+    await db.collection('admins').updateOne(
+      { _id: String(t.id) },
+      {
+        $set: {
+          role: 'admin',
+          tenantId: String(t.id),
+          libraryName: String(t.name || ''),
+          ownerName: String(t.ownerName || ''),
+          adminUsername: String(t.adminUsername || ''),
+          adminPw: String(t.adminPw || ''),
+          phone: String(t.phone || ''),
+          email: String(t.email || ''),
+          city: String(t.city || ''),
+          studentPrefix: String(t.studentPrefix || 'LIB'),
+          planId: String(t.planId || ''),
+          status: String(t.status || 'active'),
+          expiresAt: String(t.expiresAt || ''),
+          updatedAt: now,
+        },
+      },
+      { upsert: true }
+    );
+  }
+}
+
+async function syncStudentCollectionForTenant(db, tenantId, tenantState, libraryName = '') {
+  if (!db || !tenantId || !tenantState) return;
+  const now = new Date();
+  const students = Array.isArray(tenantState.students) ? tenantState.students : [];
+  const activeIds = [];
+
+  for (const stu of students) {
+    if (!stu || stu.id === undefined || stu.id === null) continue;
+    const docId = `${tenantId}::${stu.id}`;
+    activeIds.push(docId);
+    await db.collection('students').updateOne(
+      { _id: docId },
+      {
+        $set: {
+          role: 'student',
+          tenantId: String(tenantId),
+          libraryName: String(libraryName || ''),
+          id: stu.id,
+          uid: String(stu.uid || ''),
+          pw: String(stu.pw || ''),
+          name: String(stu.name || ''),
+          phone: String(stu.phone || ''),
+          email: String(stu.email || ''),
+          addr: String(stu.addr || ''),
+          plan: stu.plan,
+          timeSlot: String(stu.timeSlot || ''),
+          idProof: String(stu.idProof || ''),
+          seat: String(stu.seat || ''),
+          start: String(stu.start || ''),
+          end: String(stu.end || ''),
+          addons: Array.isArray(stu.addons) ? stu.addons : [],
+          updatedAt: now,
+        },
+      },
+      { upsert: true }
+    );
+  }
+
+  await db.collection('students').deleteMany({
+    tenantId: String(tenantId),
+    _id: { $nin: activeIds },
+  });
+}
+
 async function getBootstrapData() {
   const db = await connectMongo();
   if (!db) return null;
@@ -134,6 +229,19 @@ async function getBootstrapData() {
       tenantsData[String(doc._id)] = { ...doc.data, sess: null };
     }
   }
+
+  // Ensure superadmins, admins, and students collections are populated
+  const hasSuperAdmin = await db.collection('superadmins').findOne({ _id: 'main' });
+  if (!hasSuperAdmin) {
+    await syncAccountCollectionsFromRegistry(db, metaDoc.registry);
+    const tenantNameMap = new Map(
+      (metaDoc.registry.tenants || []).map((t) => [String(t.id), String(t.name || '')])
+    );
+    for (const [tid, tData] of Object.entries(tenantsData)) {
+      await syncStudentCollectionForTenant(db, tid, tData, tenantNameMap.get(tid) || '');
+    }
+  }
+
   return { initialized: true, registry: metaDoc.registry, tenantsData };
 }
 
@@ -150,13 +258,23 @@ async function seedBootstrapData(registry, tenantsData = {}) {
     { $set: { registry, updatedAt: now } },
     { upsert: true }
   );
+  await syncAccountCollectionsFromRegistry(db, registry);
 
+  const tenantNameMap = new Map(
+    (registry.tenants || []).map((t) => [String(t.id), String(t.name || '')])
+  );
   for (const [tenantId, data] of Object.entries(tenantsData || {})) {
     if (!tenantId || !data) continue;
     await db.collection('tenants').updateOne(
       { _id: String(tenantId) },
       { $set: { data: { ...data, sess: null }, updatedAt: now } },
       { upsert: true }
+    );
+    await syncStudentCollectionForTenant(
+      db,
+      String(tenantId),
+      data,
+      tenantNameMap.get(String(tenantId)) || ''
     );
   }
   return true;
@@ -170,6 +288,7 @@ async function saveRegistryToDb(registry) {
     { $set: { registry, updatedAt: new Date() } },
     { upsert: true }
   );
+  await syncAccountCollectionsFromRegistry(db, registry);
   return true;
 }
 
@@ -188,6 +307,11 @@ async function saveTenantToDb(tenantId, tenantState) {
     { $set: { data: { ...tenantState, sess: null }, updatedAt: new Date() } },
     { upsert: true }
   );
+  const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+  const tenantMeta = (metaDoc?.registry?.tenants || []).find(
+    (t) => String(t.id) === String(tenantId)
+  );
+  await syncStudentCollectionForTenant(db, String(tenantId), tenantState, tenantMeta?.name || '');
   return true;
 }
 
@@ -195,6 +319,8 @@ async function deleteTenantFromDb(tenantId) {
   const db = await connectMongo();
   if (!db || !tenantId) return false;
   await db.collection('tenants').deleteOne({ _id: String(tenantId) });
+  await db.collection('admins').deleteOne({ _id: String(tenantId) });
+  await db.collection('students').deleteMany({ tenantId: String(tenantId) });
   return true;
 }
 

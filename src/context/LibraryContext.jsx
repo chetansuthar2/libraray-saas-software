@@ -119,6 +119,7 @@ export function LibraryProvider({ children }) {
   const toastTimer = useRef(null);
   const lastMonthRef = useRef(today().slice(0, 7));
   const dbHydratedRef = useRef(false);
+  const bootstrapPromiseRef = useRef(null);
   const skipNextRegistrySyncRef = useRef(false);
   const skipNextTenantSyncRef = useRef(false);
   const tenantSyncTimerRef = useRef(null);
@@ -249,7 +250,7 @@ export function LibraryProvider({ children }) {
   // Hydrate SaaS registry & tenant databases from MongoDB on startup (or seed if empty)
   useEffect(() => {
     let alive = true;
-    (async () => {
+    const run = (async () => {
       const boot = await fetchDbBootstrap();
       if (!alive || !boot?.ok) return;
 
@@ -296,6 +297,7 @@ export function LibraryProvider({ children }) {
 
       dbHydratedRef.current = true;
     })();
+    bootstrapPromiseRef.current = run;
     return () => {
       alive = false;
     };
@@ -441,7 +443,7 @@ export function LibraryProvider({ children }) {
       : null;
 
   const login = useCallback(
-    (username, password, roleOverride) => {
+    async (username, password, roleOverride) => {
       const u = String(username || '').trim();
       const w = String(password || '');
 
@@ -450,8 +452,13 @@ export function LibraryProvider({ children }) {
         return false;
       }
 
+      if (!dbHydratedRef.current && bootstrapPromiseRef.current) {
+        await bootstrapPromiseRef.current.catch(() => {});
+      }
+      const reg = dbHydratedRef.current ? loadSaasRegistry() : saasRegistry;
+
       // 1. Check Super Admin (Main Admin)
-      const sa = saasRegistry.superAdmin;
+      const sa = reg.superAdmin;
       if (
         !roleOverride &&
         u.toLowerCase() === String(sa?.username || 'superadmin').toLowerCase() &&
@@ -470,13 +477,13 @@ export function LibraryProvider({ children }) {
         const eff = getTenantEffectiveStatus(tenant);
         if (eff === 'suspended') {
           showToast(
-            `Admin account is blocked for ${tenant.name}. Contact Main Admin (${saasRegistry.supportPhone}).`
+            `Admin account is blocked for ${tenant.name}. Contact Main Admin (${reg.supportPhone}).`
           );
           return false;
         }
         if (eff === 'expired') {
           showToast(
-            `Subscription expired for ${tenant.name}. Contact Main Admin (${saasRegistry.supportPhone}).`
+            `Subscription expired for ${tenant.name}. Contact Main Admin (${reg.supportPhone}).`
           );
           return false;
         }
@@ -517,7 +524,7 @@ export function LibraryProvider({ children }) {
 
       // Explicit role override path (legacy demoLogin compatibility)
       if (roleOverride === 'admin') {
-        const matchTenant = saasRegistry.tenants.find(
+        const matchTenant = reg.tenants.find(
           (t) =>
             String(t.adminUsername || '').toLowerCase() === u.toLowerCase() &&
             t.adminPw === w
@@ -531,7 +538,7 @@ export function LibraryProvider({ children }) {
       }
 
       // 2. Auto-detect any Library Admin across all SaaS tenants
-      const matchedTenantAdmin = saasRegistry.tenants.find(
+      const matchedTenantAdmin = reg.tenants.find(
         (t) =>
           (String(t.adminUsername || '').toLowerCase() === u.toLowerCase() ||
             String(t.phone || '') === u) &&
@@ -544,7 +551,7 @@ export function LibraryProvider({ children }) {
 
       // 3. Auto-detect any Student across all SaaS tenants
       // Students keep full access (login, QR scan, seat chart, etc.) even if admin is blocked.
-      const matchedStudentHit = findStudentAcrossTenants(saasRegistry.tenants, u, w);
+      const matchedStudentHit = findStudentAcrossTenants(reg.tenants, u, w);
       if (matchedStudentHit) {
         return enterTenantAsStudent(matchedStudentHit.tenant, matchedStudentHit.student);
       }
