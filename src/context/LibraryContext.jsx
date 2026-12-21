@@ -556,6 +556,56 @@ export function LibraryProvider({ children }) {
         return enterTenantAsStudent(matchedStudentHit.tenant, matchedStudentHit.student);
       }
 
+      // 4. Refresh once from MongoDB in case an account was just created on another device
+      const freshBoot = await fetchDbBootstrap();
+      if (freshBoot?.ok && freshBoot.initialized && freshBoot.registry) {
+        const freshReg = freshBoot.registry;
+        const freshTenants = freshBoot.tenantsData || {};
+        saveSaasRegistry(freshReg);
+        (freshReg.tenants || []).forEach((t) => {
+          if (freshTenants[t.id]) {
+            const norm = normalizeTenantState(freshTenants[t.id], t);
+            if (norm) saveTenantState(t.id, norm);
+          }
+        });
+        skipNextRegistrySyncRef.current = true;
+        setSaasRegistry(freshReg);
+        dbHydratedRef.current = true;
+
+        const freshSa = freshReg.superAdmin;
+        if (
+          !roleOverride &&
+          u.toLowerCase() === String(freshSa?.username || 'superadmin').toLowerCase() &&
+          w === freshSa?.pw
+        ) {
+          const saSess = { role: 'superadmin' };
+          setSession(saSess);
+          setState((prev) => ({ ...prev, sess: saSess }));
+          setViewState('sa_dash');
+          setPick(null);
+          setSaasVersion((v) => v + 1);
+          return true;
+        }
+
+        const freshAdmin = freshReg.tenants.find(
+          (t) =>
+            (String(t.adminUsername || '').toLowerCase() === u.toLowerCase() ||
+              String(t.phone || '') === u) &&
+            t.adminPw === w
+        );
+        if (freshAdmin && (!roleOverride || roleOverride === 'admin')) {
+          if (!verifyAdminAccess(freshAdmin)) return false;
+          return enterTenantAsAdmin(freshAdmin);
+        }
+
+        if (roleOverride !== 'admin') {
+          const freshStuHit = findStudentAcrossTenants(freshReg.tenants, u, w);
+          if (freshStuHit) {
+            return enterTenantAsStudent(freshStuHit.tenant, freshStuHit.student);
+          }
+        }
+      }
+
       showToast('Wrong ID, username or password');
       return false;
     },
