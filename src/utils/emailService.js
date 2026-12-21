@@ -15,7 +15,7 @@ function normalizeServerError(err) {
     msg.includes('NetworkError') ||
     msg.includes('ECONNREFUSED')
   ) {
-    return 'Mail server is offline. Run "npm run mail-server" in terminal.';
+    return 'Email API is unreachable right now. Please try again.';
   }
   return msg || 'Email service unreachable.';
 }

@@ -424,7 +424,7 @@ export function SuperAdminSettingsView() {
 
         {smtpServerState === 'offline' && (
           <div className="smtp-offline-note">
-            Mail server chalane ke liye terminal me <code>npm run mail-server</code> run karein (port <code>3001</code>). Settings save karne ke baad har naye student ko welcome email aur PDF receipt automatically jayegi.
+            Email API abhi connect nahi ho rahi hai. Local me <code>npm run dev</code> chalayein ya Vercel par deploy karke SMTP settings save karein.
           </div>
         )}
 
