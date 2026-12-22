@@ -10,7 +10,6 @@ import {
   diffDays,
   rp,
   uid,
-  createSeedData,
   getPlan,
   isActive,
   isAddonActive,
@@ -31,7 +30,9 @@ import {
 import {
   SAAS_REGISTRY_KEY,
   SAAS_SESSION_KEY,
+  cleanupRemovedTenantsFromStorage,
   createBlankTenantData,
+  createEmptyShellState,
   deleteTenantStorage,
   findStudentAcrossTenants,
   getSaasPlan,
@@ -80,7 +81,7 @@ export function LibraryProvider({ children }) {
   const [activeTenantId, setActiveTenantId] = useState(() => initialTenant?.id || null);
   const [state, setState] = useState(() => {
     const sess = loadSaasSession();
-    const base = initialTenant ? loadTenantState(initialTenant) : createSeedData();
+    const base = initialTenant ? loadTenantState(initialTenant) : createEmptyShellState();
     return { ...base, sess: sess || null };
   });
   const [view, setViewState] = useState(() => {
@@ -267,6 +268,7 @@ export function LibraryProvider({ children }) {
 
       const remoteReg = boot.registry;
       const remoteTenants = boot.tenantsData || {};
+      cleanupRemovedTenantsFromStorage((remoteReg.tenants || []).map((t) => t.id));
       saveSaasRegistry(remoteReg);
       (remoteReg.tenants || []).forEach((t) => {
         if (remoteTenants[t.id]) {
@@ -293,6 +295,15 @@ export function LibraryProvider({ children }) {
         skipNextTenantSyncRef.current = true;
         setActiveTenantId(targetTenant.id);
         setState({ ...nextTenantState, sess: curSess || null });
+      } else {
+        const keepSess = curSess?.role === 'superadmin' ? curSess : null;
+        if (!keepSess && curSess) {
+          setSession(null);
+          saveSaasSession(null);
+        }
+        skipNextTenantSyncRef.current = true;
+        setActiveTenantId(null);
+        setState({ ...createEmptyShellState(), sess: keepSess });
       }
 
       dbHydratedRef.current = true;
@@ -637,16 +648,17 @@ export function LibraryProvider({ children }) {
 
   const resetData = useCallback(() => {
     if (!activeTenant) return;
-    const restored = activeTenant.isPrimary
-      ? createSeedData()
-      : createBlankTenantData(activeTenant, Math.min(24, activeTenant.maxSeats || 24));
+    const restored = createBlankTenantData(
+      activeTenant,
+      Math.min(24, activeTenant.maxSeats || 24)
+    );
     restored.adminPw = activeTenant.adminPw;
     saveTenantState(activeTenant.id, restored);
     setState({ ...restored, sess: session });
     setPick(null);
     setModal(null);
     setSaasVersion((v) => v + 1);
-    showToast(activeTenant.isPrimary ? 'Demo data restored' : 'Library data reset');
+    showToast('Library data reset');
   }, [activeTenant, session, showToast]);
 
   // --- Super Admin Multi-Tenant Actions ---

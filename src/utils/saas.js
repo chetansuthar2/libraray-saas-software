@@ -1,9 +1,7 @@
 import {
   DAY_MS,
   DEFAULT_REMINDER_RULES,
-  STORAGE_KEY as LEGACY_STORAGE_KEY,
   addDays,
-  createSeedData,
   diffDays,
   generateSeats,
   normalizeAttendance,
@@ -16,6 +14,31 @@ export const SAAS_REGISTRY_KEY = 'lib_saas_registry_v1';
 export const SAAS_SESSION_KEY = 'lib_saas_session_v1';
 export const PENDING_QR_KEY = 'lib_pending_qr_v1';
 export const TENANT_KEY_PREFIX = 'lib_tenant_';
+
+export function createEmptyShellState() {
+  return {
+    adminPw: '',
+    sess: null,
+    plans: [],
+    seatsPerRow: 6,
+    qrSecret: '',
+    seats: [],
+    students: [],
+    pays: [],
+    att: [],
+    walkins: [],
+    enquiries: [],
+    comps: [],
+    reminderRules: [],
+    notifications: [],
+    rid: 1,
+    eid: 1,
+    nid: 1,
+    sid: 1,
+    pid: 1,
+    cid: 1,
+  };
+}
 
 export const getTenantStorageKey = (tenantId) => `${TENANT_KEY_PREFIX}${tenantId}`;
 
@@ -173,7 +196,7 @@ export function createBlankTenantData(tenant, seatCount = 24) {
 }
 
 export function loadTenantState(tenant) {
-  if (!tenant?.id) return createSeedData();
+  if (!tenant?.id) return createEmptyShellState();
   const key = getTenantStorageKey(tenant.id);
   try {
     const raw = localStorage.getItem(key);
@@ -184,29 +207,6 @@ export function loadTenantState(tenant) {
     }
   } catch {
     // ignore storage errors
-  }
-
-  // If this is the default primary library, migrate any legacy single-library data seamlessly
-  if (tenant.isPrimary) {
-    try {
-      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (legacyRaw) {
-        const legacyParsed = JSON.parse(legacyRaw);
-        const norm = normalizeTenantState(legacyParsed, tenant);
-        if (norm) {
-          norm.sess = null;
-          saveTenantState(tenant.id, norm);
-          return norm;
-        }
-      }
-    } catch {
-      // ignore legacy migration error
-    }
-    const seeded = createSeedData();
-    seeded.sess = null;
-    seeded.adminPw = tenant.adminPw || seeded.adminPw;
-    saveTenantState(tenant.id, seeded);
-    return seeded;
   }
 
   const blank = createBlankTenantData(tenant, Math.min(24, tenant.maxSeats || 24));
@@ -254,65 +254,26 @@ export function getTenantUsage(tenant) {
   }
 }
 
-export function createDefaultSaasRegistry() {
-  const t = today();
-  let primaryAdminPw = 'admin123';
+export function cleanupRemovedTenantsFromStorage(activeTenantIds = []) {
   try {
-    const legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || 'null');
-    if (legacy?.adminPw) primaryAdminPw = legacy.adminPw;
+    const activeKeys = new Set(
+      (activeTenantIds || []).map((id) => getTenantStorageKey(id))
+    );
+    const toRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k === 'lib3' || (k.startsWith(TENANT_KEY_PREFIX) && !activeKeys.has(k))) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
   } catch {
-    // ignore
+    // ignore storage errors
   }
+}
 
-  const primaryTenant = {
-    id: 'lib_central',
-    name: 'Central Study Library',
-    slug: 'central',
-    ownerName: 'Rajesh Verma',
-    phone: '9825011223',
-    email: 'owner@centrallibrary.in',
-    city: 'Vadodara',
-    adminUsername: 'admin',
-    adminPw: primaryAdminPw,
-    studentPrefix: 'LIB',
-    planId: 'growth',
-    monthlyFee: 999,
-    maxSeats: 100,
-    maxStudents: 300,
-    status: 'active',
-    createdAt: addDays(t, -45),
-    expiresAt: addDays(t, 28),
-    isPrimary: true,
-    notes: 'Default library migrated with sample student data.',
-  };
-
-  const secondTenant = {
-    id: 'lib_apex',
-    name: 'Apex Reading Room',
-    slug: 'apex',
-    ownerName: 'Meera Joshi',
-    phone: '9898044556',
-    email: 'meera@apexreading.in',
-    city: 'Ahmedabad',
-    adminUsername: 'apexadmin',
-    adminPw: 'apex123',
-    studentPrefix: 'APX',
-    planId: 'starter',
-    monthlyFee: 499,
-    maxSeats: 40,
-    maxStudents: 100,
-    status: 'active',
-    createdAt: addDays(t, -10),
-    expiresAt: addDays(t, 20),
-    isPrimary: false,
-    notes: 'Client library account.',
-  };
-
-  // Ensure primary tenant storage is initialized from legacy or seed immediately
-  loadTenantState(primaryTenant);
-  const apexData = createBlankTenantData(secondTenant, 20);
-  saveTenantState(secondTenant.id, apexData);
-
+export function createDefaultSaasRegistry() {
   return {
     platformName: 'Library ERP',
     supportPhone: '9800098000',
@@ -322,21 +283,9 @@ export function createDefaultSaasRegistry() {
       name: 'Main Admin',
     },
     saasPlans: DEFAULT_SAAS_PLANS.map((p) => ({ ...p })),
-    tenants: [primaryTenant, secondTenant],
-    saasPayments: [
-      {
-        id: 1,
-        tenantId: primaryTenant.id,
-        tenantName: primaryTenant.name,
-        planName: 'Growth',
-        amt: 999,
-        days: 30,
-        date: addDays(t, -2),
-        mode: 'UPI',
-        note: 'Monthly renewal',
-      },
-    ],
-    spid: 2,
+    tenants: [],
+    saasPayments: [],
+    spid: 1,
   };
 }
 
