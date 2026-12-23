@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { diffDays, inr } from '../../utils/library';
+import { changeOwnPasswordOnServer } from '../../utils/dbSync';
 import { getSaasPlan, getTenantStatusMeta } from '../../utils/saas';
 import { NavIcon } from '../common/Icons';
 
@@ -122,10 +123,10 @@ export function AdminProfileView() {
     }
   };
 
-  const handleChangePassword = (e) => {
+  const handleChangePassword = async (e) => {
     e.preventDefault();
-    if (currentPw !== savedPw) {
-      showToast('Current password is incorrect');
+    if (!currentPw) {
+      showToast('Enter your current password');
       return;
     }
     const cleanNew = newPw.trim();
@@ -137,8 +138,23 @@ export function AdminProfileView() {
       showToast('New password and confirm password do not match');
       return;
     }
-    if (cleanNew === savedPw) {
-      showToast('New password must be different from current password');
+    const res = await changeOwnPasswordOnServer(currentPw, cleanNew);
+    if (!res.offline) {
+      if (!res.ok) {
+        showToast(res.error || 'Current password is incorrect');
+        return;
+      }
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setShowCurrentPw(false);
+      setShowNewPw(false);
+      setShowConfirmPw(false);
+      showToast('Password changed successfully');
+      return;
+    }
+    if (currentPw !== savedPw) {
+      showToast('Current password is incorrect');
       return;
     }
     const ok = updateTenant(activeTenant.id, { adminPw: cleanNew });

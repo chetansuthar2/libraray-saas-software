@@ -10,6 +10,87 @@ let dbInstance = null;
 let connectPromise = null;
 let lastError = '';
 
+function isPasswordHashed(val) {
+  return String(val || '').startsWith('scrypt$');
+}
+
+function hashPassword(plain) {
+  const raw = String(plain || '');
+  if (!raw) return '';
+  if (isPasswordHashed(raw)) return raw;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(raw, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(plain, stored) {
+  const s = String(stored || '');
+  const p = String(plain || '');
+  if (!s || !p) return false;
+  if (!isPasswordHashed(s)) {
+    const ha = crypto.createHash('sha256').update(p).digest();
+    const hb = crypto.createHash('sha256').update(s).digest();
+    return crypto.timingSafeEqual(ha, hb);
+  }
+  const parts = s.split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(p, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function prepareRegistryWithHashes(registry, existingRegistry = null) {
+  if (!registry) return registry;
+  const prevSaPw = existingRegistry?.superAdmin?.pw || '';
+  const nextSaPwRaw = registry.superAdmin?.pw;
+  const resolvedSaPw = nextSaPwRaw ? hashPassword(nextSaPwRaw) : hashPassword(prevSaPw);
+
+  const prevTenantMap = new Map(
+    (existingRegistry?.tenants || []).map((t) => [String(t.id), t])
+  );
+  const tenants = (registry.tenants || []).map((t) => {
+    const prevT = prevTenantMap.get(String(t.id));
+    const resolvedAdminPw = t.adminPw
+      ? hashPassword(t.adminPw)
+      : hashPassword(prevT?.adminPw || '');
+    return { ...t, adminPw: resolvedAdminPw };
+  });
+
+  return {
+    ...registry,
+    superAdmin: {
+      ...(registry.superAdmin || {}),
+      pw: resolvedSaPw,
+    },
+    tenants,
+  };
+}
+
+function prepareTenantWithHashes(tenantState, existingTenantState = null, fallbackAdminPw = '') {
+  if (!tenantState) return tenantState;
+  const resolvedAdminPw = tenantState.adminPw
+    ? hashPassword(tenantState.adminPw)
+    : hashPassword(existingTenantState?.adminPw || fallbackAdminPw || '');
+
+  const prevStuMap = new Map(
+    (existingTenantState?.students || []).map((s) => [s.id, s])
+  );
+  const students = (tenantState.students || []).map((s) => {
+    const prevS = prevStuMap.get(s.id);
+    const resolvedStuPw = s.pw ? hashPassword(s.pw) : hashPassword(prevS?.pw || '');
+    return { ...s, pw: resolvedStuPw };
+  });
+
+  return {
+    ...tenantState,
+    adminPw: resolvedAdminPw,
+    students,
+  };
+}
+
 function loadLocalEnvIfNeeded() {
   if (process.env.VERCEL || process.env.MONGODB_URI) return;
   try {
@@ -223,6 +304,7 @@ async function getBootstrapData() {
     return { initialized: false, registry: null, tenantsData: {} };
   }
 
+  let registry = metaDoc.registry;
   const tenantDocs = await db.collection('tenants').find({}).toArray();
   const tenantsData = {};
   for (const doc of tenantDocs) {
@@ -231,19 +313,52 @@ async function getBootstrapData() {
     }
   }
 
+  // Auto-migrate any legacy plaintext passwords in MongoDB to scrypt hashes
+  const needsRegHash =
+    (registry.superAdmin?.pw && !isPasswordHashed(registry.superAdmin.pw)) ||
+    (registry.tenants || []).some((t) => t.adminPw && !isPasswordHashed(t.adminPw));
+  if (needsRegHash) {
+    registry = prepareRegistryWithHashes(registry, null);
+    await db.collection('app_meta').updateOne(
+      { _id: 'main' },
+      { $set: { registry, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    await syncAccountCollectionsFromRegistry(db, registry);
+  }
+
+  const tenantNameMap = new Map(
+    (registry.tenants || []).map((t) => [String(t.id), String(t.name || '')])
+  );
+  const tenantPwMap = new Map(
+    (registry.tenants || []).map((t) => [String(t.id), String(t.adminPw || '')])
+  );
+  for (const [tid, tData] of Object.entries(tenantsData)) {
+    const needsTenantHash =
+      (tData.adminPw && !isPasswordHashed(tData.adminPw)) ||
+      (tData.students || []).some((s) => s.pw && !isPasswordHashed(s.pw));
+    if (needsTenantHash) {
+      const hashed = prepareTenantWithHashes(tData, null, tenantPwMap.get(tid) || '');
+      tenantsData[tid] = hashed;
+      await db.collection('tenants').updateOne(
+        { _id: tid },
+        { $set: { data: { ...hashed, sess: null }, updatedAt: new Date() } },
+        { upsert: true }
+      );
+      await syncStudentCollectionForTenant(db, tid, hashed, tenantNameMap.get(tid) || '');
+    }
+  }
+
   // Ensure superadmins, admins, and students collections are populated
   const hasSuperAdmin = await db.collection('superadmins').findOne({ _id: 'main' });
   if (!hasSuperAdmin) {
-    await syncAccountCollectionsFromRegistry(db, metaDoc.registry);
-    const tenantNameMap = new Map(
-      (metaDoc.registry.tenants || []).map((t) => [String(t.id), String(t.name || '')])
-    );
+    await syncAccountCollectionsFromRegistry(db, registry);
     for (const [tid, tData] of Object.entries(tenantsData)) {
       await syncStudentCollectionForTenant(db, tid, tData, tenantNameMap.get(tid) || '');
     }
   }
 
-  return { initialized: true, registry: metaDoc.registry, tenantsData };
+  return { initialized: true, registry, tenantsData };
 }
 
 async function seedBootstrapData(registry, tenantsData = {}) {
@@ -253,28 +368,37 @@ async function seedBootstrapData(registry, tenantsData = {}) {
   const existing = await db.collection('app_meta').findOne({ _id: 'main' });
   if (existing?.registry) return false;
 
+  const hashedReg = prepareRegistryWithHashes(registry, null);
   const now = new Date();
   await db.collection('app_meta').updateOne(
     { _id: 'main' },
-    { $set: { registry, updatedAt: now } },
+    { $set: { registry: hashedReg, updatedAt: now } },
     { upsert: true }
   );
-  await syncAccountCollectionsFromRegistry(db, registry);
+  await syncAccountCollectionsFromRegistry(db, hashedReg);
 
   const tenantNameMap = new Map(
-    (registry.tenants || []).map((t) => [String(t.id), String(t.name || '')])
+    (hashedReg.tenants || []).map((t) => [String(t.id), String(t.name || '')])
+  );
+  const tenantPwMap = new Map(
+    (hashedReg.tenants || []).map((t) => [String(t.id), String(t.adminPw || '')])
   );
   for (const [tenantId, data] of Object.entries(tenantsData || {})) {
     if (!tenantId || !data) continue;
+    const hashedData = prepareTenantWithHashes(
+      data,
+      null,
+      tenantPwMap.get(String(tenantId)) || ''
+    );
     await db.collection('tenants').updateOne(
       { _id: String(tenantId) },
-      { $set: { data: { ...data, sess: null }, updatedAt: now } },
+      { $set: { data: { ...hashedData, sess: null }, updatedAt: now } },
       { upsert: true }
     );
     await syncStudentCollectionForTenant(
       db,
       String(tenantId),
-      data,
+      hashedData,
       tenantNameMap.get(String(tenantId)) || ''
     );
   }
@@ -284,12 +408,14 @@ async function seedBootstrapData(registry, tenantsData = {}) {
 async function saveRegistryToDb(registry) {
   const db = await connectMongo();
   if (!db || !registry) return false;
+  const existingDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+  const hashedReg = prepareRegistryWithHashes(registry, existingDoc?.registry || null);
   await db.collection('app_meta').updateOne(
     { _id: 'main' },
-    { $set: { registry, updatedAt: new Date() } },
+    { $set: { registry: hashedReg, updatedAt: new Date() } },
     { upsert: true }
   );
-  await syncAccountCollectionsFromRegistry(db, registry);
+  await syncAccountCollectionsFromRegistry(db, hashedReg);
   return true;
 }
 
@@ -303,16 +429,23 @@ async function getTenantFromDb(tenantId) {
 async function saveTenantToDb(tenantId, tenantState) {
   const db = await connectMongo();
   if (!db || !tenantId || !tenantState) return false;
-  await db.collection('tenants').updateOne(
-    { _id: String(tenantId) },
-    { $set: { data: { ...tenantState, sess: null }, updatedAt: new Date() } },
-    { upsert: true }
-  );
+  const tid = String(tenantId);
+  const existingDoc = await db.collection('tenants').findOne({ _id: tid });
   const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
   const tenantMeta = (metaDoc?.registry?.tenants || []).find(
-    (t) => String(t.id) === String(tenantId)
+    (t) => String(t.id) === tid
   );
-  await syncStudentCollectionForTenant(db, String(tenantId), tenantState, tenantMeta?.name || '');
+  const hashedState = prepareTenantWithHashes(
+    tenantState,
+    existingDoc?.data || null,
+    tenantMeta?.adminPw || ''
+  );
+  await db.collection('tenants').updateOne(
+    { _id: tid },
+    { $set: { data: { ...hashedState, sess: null }, updatedAt: new Date() } },
+    { upsert: true }
+  );
+  await syncStudentCollectionForTenant(db, tid, hashedState, tenantMeta?.name || '');
   return true;
 }
 
@@ -874,15 +1007,35 @@ function sanitizeTenantForStudent(tenantData, studentId) {
   };
 }
 
+function stripTenantSecretsForAdmin(tenantData) {
+  if (!tenantData) return null;
+  return {
+    ...tenantData,
+    adminPw: '',
+    students: (Array.isArray(tenantData.students) ? tenantData.students : []).map((s) => ({
+      ...s,
+      pw: '',
+    })),
+  };
+}
+
 function scopeBootstrapForAuth(boot, auth) {
   if (!boot?.initialized || !boot.registry) {
     return { initialized: false, registry: null, tenantsData: {} };
   }
   if (auth.role === 'superadmin') {
+    const safeTenantsData = {};
+    for (const [tid, tData] of Object.entries(boot.tenantsData || {})) {
+      safeTenantsData[tid] = stripTenantSecretsForAdmin(tData);
+    }
     return {
       initialized: true,
-      registry: boot.registry,
-      tenantsData: boot.tenantsData || {},
+      registry: {
+        ...boot.registry,
+        superAdmin: { ...(boot.registry.superAdmin || {}), pw: '' },
+        tenants: (boot.registry.tenants || []).map((t) => ({ ...t, adminPw: '' })),
+      },
+      tenantsData: safeTenantsData,
     };
   }
   const myTenant = (boot.registry.tenants || []).find(
@@ -899,12 +1052,12 @@ function scopeBootstrapForAuth(boot, auth) {
         supportPhone: boot.registry.supportPhone || '',
         superAdmin: { username: 'superadmin', pw: '', name: 'Main Admin' },
         saasPlans: boot.registry.saasPlans || [],
-        tenants: [myTenant],
+        tenants: [{ ...myTenant, adminPw: '' }],
         saasPayments: [],
         spid: 1,
       },
       tenantsData: {
-        [myTenant.id]: boot.tenantsData?.[myTenant.id] || null,
+        [myTenant.id]: stripTenantSecretsForAdmin(boot.tenantsData?.[myTenant.id] || null),
       },
     };
   }
@@ -1107,13 +1260,13 @@ export default async function handler(req, res) {
 
       const reg = boot.registry;
       const matchesSuperAdmin = (saObj) => {
-        if (!saObj || !safeCompare(w, saObj.pw)) return false;
+        if (!saObj || !verifyPassword(w, saObj.pw)) return false;
         const uname = String(saObj.username || 'superadmin').trim().toLowerCase();
         const uemail = String(saObj.email || '').trim().toLowerCase();
         return uLower === uname || (Boolean(uemail) && uLower === uemail);
       };
       const matchesAdmin = (t) => {
-        if (!t || !safeCompare(w, t.adminPw)) return false;
+        if (!t || !verifyPassword(w, t.adminPw)) return false;
         const uname = String(t.adminUsername || '').trim().toLowerCase();
         const temail = String(t.email || '').trim().toLowerCase();
         return (
@@ -1167,7 +1320,7 @@ export default async function handler(req, res) {
               (String(s.uid || '').trim().toLowerCase() === uLower ||
                 String(s.phone || '').trim() === u ||
                 (s.email && String(s.email).trim().toLowerCase() === uLower)) &&
-              safeCompare(w, s.pw)
+              verifyPassword(w, s.pw)
           );
           if (stu) {
             matchedSession = {
@@ -1242,6 +1395,62 @@ export default async function handler(req, res) {
       const saved = await saveRegistryToDb(body.registry);
       if (!saved) {
         return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
+      }
+      return sendJson(res, 200, { ok: true }, req);
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/change-password') {
+      const auth = verifyAuthToken(req);
+      if (!auth || (auth.role !== 'superadmin' && auth.role !== 'admin')) {
+        return sendJson(res, 403, { ok: false, error: 'Authentication required.' }, req);
+      }
+      const body = await readJsonBody(req);
+      const curPw = String(body?.currentPassword || '');
+      const newPw = String(body?.newPassword || '').trim();
+      if (!curPw) {
+        return sendJson(res, 400, { ok: false, error: 'Enter your current password.' }, req);
+      }
+      if (newPw.length < 4) {
+        return sendJson(res, 400, { ok: false, error: 'New password must be at least 4 characters.' }, req);
+      }
+
+      const boot = await getBootstrapData();
+      const reg = boot?.registry;
+      if (!reg) {
+        return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
+      }
+
+      if (auth.role === 'superadmin') {
+        if (!verifyPassword(curPw, reg.superAdmin?.pw || '')) {
+          return sendJson(res, 400, { ok: false, error: 'Current password is incorrect.' }, req);
+        }
+        const hashed = hashPassword(newPw);
+        await saveRegistryToDb({
+          ...reg,
+          superAdmin: { ...(reg.superAdmin || {}), pw: hashed },
+        });
+        return sendJson(res, 200, { ok: true }, req);
+      }
+
+      const targetTenant = (reg.tenants || []).find(
+        (t) => String(t.id) === String(auth.tenantId)
+      );
+      if (!targetTenant) {
+        return sendJson(res, 404, { ok: false, error: 'Library not found.' }, req);
+      }
+      if (!verifyPassword(curPw, targetTenant.adminPw || '')) {
+        return sendJson(res, 400, { ok: false, error: 'Current password is incorrect.' }, req);
+      }
+      const hashed = hashPassword(newPw);
+      await saveRegistryToDb({
+        ...reg,
+        tenants: (reg.tenants || []).map((t) =>
+          String(t.id) === String(auth.tenantId) ? { ...t, adminPw: hashed } : t
+        ),
+      });
+      const tData = await getTenantFromDb(auth.tenantId);
+      if (tData) {
+        await saveTenantToDb(auth.tenantId, { ...tData, adminPw: hashed });
       }
       return sendJson(res, 200, { ok: true }, req);
     }
@@ -1390,14 +1599,15 @@ export default async function handler(req, res) {
       } else if (type === 'change_password') {
         const curPw = String(body?.currentPassword || '');
         const newPw = String(body?.newPassword || '').trim();
-        if (!safeCompare(curPw, stu.pw)) {
+        if (!verifyPassword(curPw, stu.pw)) {
           return sendJson(res, 400, { ok: false, error: 'Current password is incorrect.' }, req);
         }
         if (newPw.length < 4) {
           return sendJson(res, 400, { ok: false, error: 'Password must be at least 4 characters.' }, req);
         }
+        const hashed = hashPassword(newPw);
         nextData.students = nextData.students.map((s, idx) =>
-          idx === stuIdx ? { ...s, pw: newPw } : s
+          idx === stuIdx ? { ...s, pw: hashed } : s
         );
       } else if (type === 'mark_notif_read') {
         const nid = String(body?.notifId || '');
@@ -1443,7 +1653,9 @@ export default async function handler(req, res) {
         }
         const data = await getTenantFromDb(tenantId);
         const safeData =
-          auth.role === 'student' ? sanitizeTenantForStudent(data, auth.id) : data;
+          auth.role === 'student'
+            ? sanitizeTenantForStudent(data, auth.id)
+            : stripTenantSecretsForAdmin(data);
         return sendJson(res, 200, { ok: true, data: safeData }, req);
       }
 

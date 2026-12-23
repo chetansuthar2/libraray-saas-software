@@ -21,6 +21,24 @@ export async function loginWithServer(identifier, password, roleOverride = '') {
   }
 }
 
+export async function changeOwnPasswordOnServer(currentPassword, newPassword) {
+  try {
+    const res = await fetch('/api/auth/change-password', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not change password.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, offline: true, error: 'Server unreachable.' };
+  }
+}
+
 export async function logoutOnServer() {
   try {
     await fetch('/api/auth/logout', {

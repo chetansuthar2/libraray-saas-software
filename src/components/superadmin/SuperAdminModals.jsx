@@ -16,7 +16,7 @@ function TenantFormModal({ editTenantId }) {
   const [email, setEmail] = useState(existing?.email || '');
   const [city, setCity] = useState(existing?.city || '');
   const [adminUsername, setAdminUsername] = useState(existing?.adminUsername || '');
-  const [adminPw, setAdminPw] = useState(existing?.adminPw || rp());
+  const [adminPw, setAdminPw] = useState(existing ? '' : rp());
   const [studentPrefix, setStudentPrefix] = useState(existing?.studentPrefix || '');
   const [planId, setPlanId] = useState(existing?.planId || firstPlan?.id || 'starter');
   const [status, setStatus] = useState(existing?.status || 'active');
@@ -155,12 +155,12 @@ function TenantFormModal({ editTenantId }) {
           />
         </label>
         <label>
-          Admin Password *
+          {existing ? 'New Admin Password (optional)' : 'Admin Password *'}
           <input
             value={adminPw}
             onChange={(e) => setAdminPw(e.target.value)}
-            placeholder="Minimum 4 chars"
-            required
+            placeholder={existing ? 'Leave blank to keep current password' : 'Minimum 4 chars'}
+            required={!existing}
           />
         </label>
         <label>

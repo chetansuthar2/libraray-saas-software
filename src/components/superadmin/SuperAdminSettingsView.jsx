@@ -50,7 +50,6 @@ export function SuperAdminSettingsView() {
   const savedPlatform = saasRegistry.platformName || 'Library ERP';
   const savedPhone = saasRegistry.supportPhone || '';
   const savedUsername = saasRegistry.superAdmin?.username || 'superadmin';
-  const savedPw = saasRegistry.superAdmin?.pw || 'super123';
 
   const [isEditing, setIsEditing] = useState(false);
   const [showPw, setShowPw] = useState(false);
@@ -60,7 +59,7 @@ export function SuperAdminSettingsView() {
   const [platformName, setPlatformName] = useState(savedPlatform);
   const [supportPhone, setSupportPhone] = useState(savedPhone);
   const [superUsername, setSuperUsername] = useState(savedUsername);
-  const [superPw, setSuperPw] = useState(savedPw);
+  const [superPw, setSuperPw] = useState('');
 
   // SMTP Email Configuration State
   const [smtpServerState, setSmtpServerState] = useState('checking'); // checking | online | offline
@@ -162,7 +161,7 @@ export function SuperAdminSettingsView() {
     setPlatformName(savedPlatform);
     setSupportPhone(savedPhone);
     setSuperUsername(savedUsername);
-    setSuperPw(savedPw);
+    setSuperPw('');
     setIsEditing(true);
   };
 
@@ -269,18 +268,7 @@ export function SuperAdminSettingsView() {
               <div className="sap-info-item">
                 <span>Password</span>
                 <div className="sap-pw-view">
-                  <code className="saas-code">
-                    {showPw ? savedPw : '•'.repeat(Math.max(8, savedPw.length))}
-                  </code>
-                  <button
-                    type="button"
-                    className="sap-eye-btn"
-                    onClick={() => setShowPw((v) => !v)}
-                    title={showPw ? 'Hide password' : 'Show password'}
-                    aria-label={showPw ? 'Hide password' : 'Show password'}
-                  >
-                    <EyeIcon off={showPw} />
-                  </button>
+                  <code className="saas-code">•••••••• (Encrypted)</code>
                 </div>
               </div>
             </div>
@@ -329,13 +317,13 @@ export function SuperAdminSettingsView() {
                   />
                 </label>
                 <label className="sap-field">
-                  <span>Super Admin Password</span>
+                  <span>New Super Admin Password (optional)</span>
                   <div className="sap-pw-input">
                     <input
                       type={showPw ? 'text' : 'password'}
                       value={superPw}
                       onChange={(e) => setSuperPw(e.target.value)}
-                      placeholder="Minimum 4 characters"
+                      placeholder="Leave blank to keep current password"
                     />
                     <button
                       type="button"

@@ -274,7 +274,11 @@ export function StudentProfileView() {
             </div>
             <div className="sp-cred-row">
               <span>Password</span>
-              <b>{s.pw}</b>
+              <b>
+                {s.pw && !String(s.pw).startsWith('scrypt$')
+                  ? s.pw
+                  : '•••••••• (Encrypted)'}
+              </b>
             </div>
           </div>
 

@@ -116,7 +116,11 @@ export function buildFormattedLoginText(student, planName, portalUrl, tenant = n
     `Portal Link : ${portalUrl}`,
     `Student ID  : ${student.uid}`,
     `Mobile No.  : ${student.phone}`,
-    `Password    : ${student.pw}`,
+    `Password    : ${
+      student.pw && !String(student.pw).startsWith('scrypt$')
+        ? student.pw
+        : '(Use your set password or Forgot Password to reset)'
+    }`,
     `----------------------------------------`,
     ``,
     `MEMBERSHIP SUMMARY`,

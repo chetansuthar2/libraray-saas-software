@@ -1319,7 +1319,7 @@ export function LibraryProvider({ children }) {
         showToast('Username must be at least 3 characters');
         return false;
       }
-      if (cleanPw.length < 4) {
+      if (cleanPw && cleanPw.length < 4) {
         showToast('Password must be at least 4 characters');
         return false;
       }
@@ -1340,7 +1340,7 @@ export function LibraryProvider({ children }) {
           name: String(superName ?? prev.superAdmin?.name ?? 'Main Admin').trim() || 'Main Admin',
           email: String(superEmail ?? prev.superAdmin?.email ?? '').trim(),
           username: cleanUser,
-          pw: cleanPw,
+          ...(cleanPw ? { pw: cleanPw } : {}),
         },
       }));
       showToast('Profile updated');
@@ -1484,7 +1484,7 @@ export function LibraryProvider({ children }) {
         nid: prev.nid + 1,
       }));
       setGeneratedPw(rp());
-      setModal({ type: 'receipt', payId, withCreds: true });
+      setModal({ type: 'receipt', payId, withCreds: true, plainPw: pw });
 
       // Automatically send welcome email + credentials + PDF receipt via SMTP mail server
       setWelcomeEmailStatus({

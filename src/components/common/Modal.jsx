@@ -16,7 +16,7 @@ import {
 import { downloadReceiptPdf } from '../../utils/receiptPdf';
 import { DownloadIcon } from './Icons';
 
-function ReceiptModal({ payId, withCreds }) {
+function ReceiptModal({ payId, withCreds, plainPw = '' }) {
   const {
     state,
     activeTenant,
@@ -114,7 +114,12 @@ function ReceiptModal({ payId, withCreds }) {
             </div>
             <div>
               <span>Password</span>
-              <b>{student.pw}</b>
+              <b>
+                {plainPw ||
+                  (student.pw && !String(student.pw).startsWith('scrypt$')
+                    ? student.pw
+                    : '•••••••• (Encrypted)')}
+              </b>
             </div>
           </div>
         </div>
@@ -1048,7 +1053,7 @@ export function Modal() {
       }}
     >
       {modal.type === 'receipt' && (
-        <ReceiptModal payId={modal.payId} withCreds={modal.withCreds} />
+        <ReceiptModal payId={modal.payId} withCreds={modal.withCreds} plainPw={modal.plainPw} />
       )}
       {modal.type === 'register' && <RegisterStudentModal />}
       {modal.type === 'addon' && <AddAddonModal studentId={modal.studentId} />}

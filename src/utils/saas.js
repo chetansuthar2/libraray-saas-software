@@ -451,7 +451,11 @@ export function buildTenantCredentialsText(tenant, platformName = 'Library ERP')
     `Plan: ${String(tenant.planId || 'starter').toUpperCase()} (valid till ${tenant.expiresAt})`,
     url ? `Portal URL: ${url}` : '',
     `Admin Username: ${tenant.adminUsername}`,
-    `Password: ${tenant.adminPw}`,
+    `Password: ${
+      tenant.adminPw && !String(tenant.adminPw).startsWith('scrypt$')
+        ? tenant.adminPw
+        : '(Encrypted — use Forgot Password to reset)'
+    }`,
     `Student ID Prefix: ${tenant.studentPrefix}`,
   ]
     .filter(Boolean)
