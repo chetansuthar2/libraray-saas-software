@@ -202,10 +202,10 @@ export function StudentHomeView() {
             ) : (
               <form
                 style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (curPw !== s.pw) {
-                    showToast('Current password is incorrect');
+                  if (!curPw) {
+                    showToast('Enter your current password');
                     return;
                   }
                   const cleanNew = newPw.trim();
@@ -217,7 +217,8 @@ export function StudentHomeView() {
                     showToast('New password and confirm password do not match');
                     return;
                   }
-                  if (updateStudentPassword(s.id, cleanNew)) {
+                  const ok = await updateStudentPassword(s.id, cleanNew, curPw);
+                  if (ok) {
                     setPwOpen(false);
                     setCurPw('');
                     setNewPw('');

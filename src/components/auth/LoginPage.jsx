@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { getFreeSeats, parseQrPayload } from '../../utils/library';
+import { fetchPublicStats } from '../../utils/dbSync';
 import {
   completePasswordReset,
   requestPasswordResetOtp,
@@ -168,13 +169,24 @@ export function LoginPage() {
   const [fpError, setFpError] = useState('');
 
   const pendingParsed = pendingQr ? parseQrPayload(pendingQr) : null;
+  const [publicFreeCount, setPublicFreeCount] = useState(null);
 
-  const freeFullCount = getFreeSeats(
-    state.seats,
-    state.students,
-    state.plans,
-    'full'
-  ).length;
+  useEffect(() => {
+    let alive = true;
+    fetchPublicStats().then((res) => {
+      if (alive && res?.ok && typeof res.freeSeatsCount === 'number') {
+        setPublicFreeCount(res.freeSeatsCount);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const freeFullCount =
+    publicFreeCount !== null
+      ? publicFreeCount
+      : getFreeSeats(state.seats, state.students, state.plans, 'full').length;
 
   const handleSubmit = (e) => {
     e.preventDefault();

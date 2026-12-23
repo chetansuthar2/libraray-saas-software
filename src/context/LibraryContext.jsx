@@ -56,10 +56,15 @@ import {
   deleteTenantInDb,
   fetchDbBootstrap,
   fetchTenantFromDb,
+  loginWithServer,
+  logoutOnServer,
   seedDbBootstrap,
+  sendStudentAction,
+  syncAdminProfileToDb,
   syncRegistryToDb,
   syncTenantToDb,
 } from '../utils/dbSync';
+import { createDefaultSaasRegistry } from '../utils/saas';
 
 const LibraryContext = createContext(null);
 
@@ -217,7 +222,7 @@ export function LibraryProvider({ children }) {
 
   useEffect(() => {
     saveSaasRegistry(saasRegistry);
-    if (!dbHydratedRef.current) return;
+    if (!dbHydratedRef.current || session?.role !== 'superadmin') return;
     if (skipNextRegistrySyncRef.current) {
       skipNextRegistrySyncRef.current = false;
       return;
@@ -226,7 +231,7 @@ export function LibraryProvider({ children }) {
     registrySyncTimerRef.current = setTimeout(() => {
       syncRegistryToDb(saasRegistry);
     }, 250);
-  }, [saasRegistry]);
+  }, [saasRegistry, session?.role]);
 
   useEffect(() => {
     saveSaasSession(session);
@@ -235,7 +240,12 @@ export function LibraryProvider({ children }) {
   useEffect(() => {
     if (activeTenantId && state) {
       saveTenantState(activeTenantId, state);
-      if (!dbHydratedRef.current) return;
+      if (
+        !dbHydratedRef.current ||
+        (session?.role !== 'admin' && session?.role !== 'superadmin')
+      ) {
+        return;
+      }
       if (skipNextTenantSyncRef.current) {
         skipNextTenantSyncRef.current = false;
         return;
@@ -246,14 +256,28 @@ export function LibraryProvider({ children }) {
         syncTenantToDb(activeTenantId, state);
       }, 250);
     }
-  }, [state, activeTenantId]);
+  }, [state, activeTenantId, session?.role]);
 
-  // Hydrate SaaS registry & tenant databases from MongoDB on startup (or seed if empty)
+  // Hydrate SaaS registry & tenant databases from MongoDB on startup (requires valid HttpOnly session)
   useEffect(() => {
     let alive = true;
     const run = (async () => {
       const boot = await fetchDbBootstrap();
-      if (!alive || !boot?.ok) return;
+      if (!alive) return;
+
+      if (boot?.unauthorized) {
+        cleanupRemovedTenantsFromStorage([]);
+        saveSaasRegistry(createDefaultSaasRegistry());
+        saveSaasSession(null);
+        setSession(null);
+        setActiveTenantId(null);
+        setSaasRegistry(createDefaultSaasRegistry());
+        setState({ ...createEmptyShellState(), sess: null });
+        dbHydratedRef.current = true;
+        return;
+      }
+
+      if (!boot?.ok) return;
 
       if (!boot.initialized || !boot.registry) {
         const localReg = loadSaasRegistry();
@@ -284,7 +308,10 @@ export function LibraryProvider({ children }) {
         }
       });
 
-      const curSess = loadSaasSession();
+      const curSess = boot.session || loadSaasSession();
+      if (curSess) {
+        setSession(curSess);
+      }
       const targetTenant =
         (curSess?.tenantId &&
           (remoteReg.tenants || []).find((t) => t.id === curSess.tenantId)) ||
@@ -492,8 +519,76 @@ export function LibraryProvider({ children }) {
       const w = String(password || '');
 
       if (!u || !w) {
-        showToast('Please enter your ID / username and password');
+        showToast('Please enter your ID / email and password');
         return false;
+      }
+
+      // Primary: Authenticate directly on server (issues HttpOnly signed cookie & scoped data)
+      const srv = await loginWithServer(u, w, roleOverride || '');
+      if (!srv.offline) {
+        if (!srv.ok || !srv.session) {
+          showToast(srv.error || 'Wrong ID, email or password');
+          return false;
+        }
+        const srvSess = srv.session;
+        const srvReg = srv.registry;
+        const srvTenants = srv.tenantsData || {};
+        if (srvReg) {
+          cleanupRemovedTenantsFromStorage((srvReg.tenants || []).map((t) => t.id));
+          saveSaasRegistry(srvReg);
+          (srvReg.tenants || []).forEach((t) => {
+            if (srvTenants[t.id]) {
+              const norm = normalizeTenantState(srvTenants[t.id], t);
+              if (norm) saveTenantState(t.id, norm);
+            }
+          });
+          skipNextRegistrySyncRef.current = true;
+          setSaasRegistry(srvReg);
+        }
+        dbHydratedRef.current = true;
+
+        if (srvSess.role === 'superadmin') {
+          const firstTenant = (srvReg?.tenants || [])[0] || null;
+          const firstState = firstTenant
+            ? normalizeTenantState(srvTenants[firstTenant.id], firstTenant) ||
+              loadTenantState(firstTenant)
+            : createEmptyShellState();
+          skipNextTenantSyncRef.current = true;
+          setActiveTenantId(firstTenant?.id || null);
+          setSession(srvSess);
+          setState({ ...firstState, sess: srvSess });
+          setViewState('sa_dash');
+          setPick(null);
+          setSaasVersion((v) => v + 1);
+          return true;
+        }
+
+        const myTenant =
+          (srvReg?.tenants || []).find((t) => t.id === srvSess.tenantId) || null;
+        const myRawState = myTenant ? srvTenants[myTenant.id] : null;
+        const myState = myRawState
+          ? normalizeTenantState(myRawState, myTenant) || createEmptyShellState()
+          : myTenant
+          ? loadTenantState(myTenant)
+          : createEmptyShellState();
+
+        skipNextTenantSyncRef.current = true;
+        setActiveTenantId(myTenant?.id || srvSess.tenantId || null);
+        setSession(srvSess);
+        setState({ ...myState, sess: srvSess });
+        setPick(null);
+
+        if (srvSess.role === 'admin') {
+          setLoginRole('admin');
+          setViewState('dash');
+        } else {
+          setLoginRole('student');
+          const stu = (myState.students || []).find((s) => s.id === srvSess.id);
+          const plan = stu ? getPlan(myState.plans, stu.plan) : null;
+          if (plan?.shift) setSeatShift(plan.shift);
+          setViewState('home');
+        }
+        return true;
       }
 
       if (!dbHydratedRef.current && bootstrapPromiseRef.current) {
@@ -663,8 +758,17 @@ export function LibraryProvider({ children }) {
   );
 
   const logout = useCallback(() => {
+    logoutOnServer();
     setSession(null);
-    setState((prev) => ({ ...prev, sess: null }));
+    saveSaasSession(null);
+    cleanupRemovedTenantsFromStorage([]);
+    const cleanReg = createDefaultSaasRegistry();
+    saveSaasRegistry(cleanReg);
+    skipNextRegistrySyncRef.current = true;
+    setSaasRegistry(cleanReg);
+    skipNextTenantSyncRef.current = true;
+    setActiveTenantId(null);
+    setState({ ...createEmptyShellState(), sess: null });
     clearPendingQr();
     setQrResultPopup(null);
     setModal(null);
@@ -973,6 +1077,10 @@ export function LibraryProvider({ children }) {
         ...prev,
         tenants: prev.tenants.map((t) => (t.id === tenantId ? updated : t)),
       }));
+
+      if (dbHydratedRef.current && session?.role === 'admin') {
+        syncAdminProfileToDb(tenantId, updates);
+      }
 
       // Sync admin password to tenant's isolated store immediately
       if (updates.adminPw && updates.adminPw !== existing.adminPw) {
@@ -1697,6 +1805,9 @@ export function LibraryProvider({ children }) {
           ...prev,
           att: prev.att.map((x, idx) => (idx === openIdx ? { ...x, out: now } : x)),
         }));
+        if (dbHydratedRef.current) {
+          sendStudentAction({ type: 'checkout', timestamp: now });
+        }
         const msg = `Checked out from seat ${checkedOutSeat}. See you soon!`;
         showToast(msg);
         return { ok: true, action: 'out', seat: checkedOutSeat, timestamp: now, message: msg };
@@ -1733,6 +1844,9 @@ export function LibraryProvider({ children }) {
         ...prev,
         att: [...prev.att, { sid: s.id, seat: targetSeat, in: now, out: null, flag: f }],
       }));
+      if (dbHydratedRef.current) {
+        sendStudentAction({ type: 'checkin', seat: targetSeat, flag: f, timestamp: now });
+      }
       const msg =
         'Checked in on seat ' + targetSeat + (f ? ' (admin will be notified)' : '');
       showToast(msg);
@@ -1751,11 +1865,15 @@ export function LibraryProvider({ children }) {
           showToast('You are not checked in');
           return { ok: false, message: 'You are not checked in' };
         }
+        const now = Date.now();
         const checkedOutSeat = state.att[openIdx].seat;
         setState((prev) => ({
           ...prev,
-          att: prev.att.map((x, idx) => (idx === openIdx ? { ...x, out: Date.now() } : x)),
+          att: prev.att.map((x, idx) => (idx === openIdx ? { ...x, out: now } : x)),
         }));
+        if (dbHydratedRef.current) {
+          sendStudentAction({ type: 'checkout', timestamp: now });
+        }
         const msg = 'Checked out. See you soon!';
         showToast(msg);
         return { ok: true, action: 'out', seat: checkedOutSeat, message: msg };
@@ -1923,6 +2041,9 @@ export function LibraryProvider({ children }) {
         comps: [...prev.comps, newComp],
         cid: prev.cid + 1,
       }));
+      if (dbHydratedRef.current && state.sess?.role === 'student') {
+        sendStudentAction({ type: 'add_complaint', cat, msg: m });
+      }
       showToast('Complaint submitted');
       return true;
     },
@@ -1937,6 +2058,7 @@ export function LibraryProvider({ children }) {
         return false;
       }
       const who = sender === 'student' ? 'student' : 'admin';
+      const nowTime = tm(Date.now());
       setState((prev) => ({
         ...prev,
         comps: prev.comps.map((c) => {
@@ -1945,7 +2067,7 @@ export function LibraryProvider({ children }) {
             c.replies ||
             (c.reply ? [{ sender: 'admin', text: c.reply, time: c.date }] : []);
           const nextReplies = r
-            ? [...prevReplies, { sender: who, text: r, time: tm(Date.now()) }]
+            ? [...prevReplies, { sender: who, text: r, time: nowTime }]
             : prevReplies;
           return {
             ...c,
@@ -1956,10 +2078,13 @@ export function LibraryProvider({ children }) {
           };
         }),
       }));
+      if (dbHydratedRef.current && who === 'student' && state.sess?.role === 'student' && r) {
+        sendStudentAction({ type: 'reply_complaint', compId: id, text: r, time: nowTime });
+      }
       showToast(resolve ? 'Marked resolved' : 'Message sent');
       return true;
     },
-    [showToast]
+    [state.sess?.role, showToast]
   );
 
   const addReminderRule = useCallback(
@@ -2087,7 +2212,7 @@ export function LibraryProvider({ children }) {
   );
 
   const updateStudentPassword = useCallback(
-    (studentId, newPassword) => {
+    async (studentId, newPassword, currentPassword = null) => {
       const cleanPw = String(newPassword || '').trim();
       if (cleanPw.length < 4) {
         showToast('Password must be at least 4 characters');
@@ -2098,6 +2223,19 @@ export function LibraryProvider({ children }) {
         showToast('Student not found');
         return false;
       }
+      if (state.sess?.role === 'student' && dbHydratedRef.current) {
+        const res = await sendStudentAction({
+          type: 'change_password',
+          currentPassword: String(currentPassword || ''),
+          newPassword: cleanPw,
+        });
+        if (!res.ok) {
+          showToast(res.error || 'Current password is incorrect');
+          return false;
+        }
+        showToast('Password updated successfully');
+        return true;
+      }
       setState((prev) => ({
         ...prev,
         students: prev.students.map((s) =>
@@ -2107,43 +2245,61 @@ export function LibraryProvider({ children }) {
       showToast(`Password updated for ${target.name}`);
       return true;
     },
-    [state.students, showToast]
+    [state.students, state.sess?.role, showToast]
   );
 
-  const markNotificationRead = useCallback((notifId) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: (prev.notifications || []).map((n) =>
-        n.id === notifId ? { ...n, read: true } : n
-      ),
-    }));
-  }, []);
+  const markNotificationRead = useCallback(
+    (notifId) => {
+      setState((prev) => ({
+        ...prev,
+        notifications: (prev.notifications || []).map((n) =>
+          n.id === notifId ? { ...n, read: true } : n
+        ),
+      }));
+      if (state.sess?.role === 'student' && dbHydratedRef.current) {
+        sendStudentAction({ type: 'mark_notif_read', notifId });
+      }
+    },
+    [state.sess?.role]
+  );
 
-  const markAllNotificationsRead = useCallback((role, studentId = null) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: (prev.notifications || []).map((n) => {
-        const matches =
-          role === 'admin'
-            ? n.recipientRole === 'admin'
-            : n.recipientRole === 'student' && n.sid === studentId;
-        return matches ? { ...n, read: true } : n;
-      }),
-    }));
-  }, []);
+  const markAllNotificationsRead = useCallback(
+    (role, studentId = null) => {
+      setState((prev) => ({
+        ...prev,
+        notifications: (prev.notifications || []).map((n) => {
+          const matches =
+            role === 'admin'
+              ? n.recipientRole === 'admin'
+              : n.recipientRole === 'student' && n.sid === studentId;
+          return matches ? { ...n, read: true } : n;
+        }),
+      }));
+      if (role === 'student' && state.sess?.role === 'student' && dbHydratedRef.current) {
+        sendStudentAction({ type: 'mark_all_notifs_read' });
+      }
+    },
+    [state.sess?.role]
+  );
 
-  const clearReadNotifications = useCallback((role, studentId = null) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: (prev.notifications || []).filter((n) => {
-        const matches =
-          role === 'admin'
-            ? n.recipientRole === 'admin'
-            : n.recipientRole === 'student' && n.sid === studentId;
-        return !(matches && n.read);
-      }),
-    }));
-  }, []);
+  const clearReadNotifications = useCallback(
+    (role, studentId = null) => {
+      setState((prev) => ({
+        ...prev,
+        notifications: (prev.notifications || []).filter((n) => {
+          const matches =
+            role === 'admin'
+              ? n.recipientRole === 'admin'
+              : n.recipientRole === 'student' && n.sid === studentId;
+          return !(matches && n.read);
+        }),
+      }));
+      if (role === 'student' && state.sess?.role === 'student' && dbHydratedRef.current) {
+        sendStudentAction({ type: 'clear_read_notifs' });
+      }
+    },
+    [state.sess?.role]
+  );
 
   const getAlerts = useCallback(() => {
     const a = [];

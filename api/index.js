@@ -705,14 +705,279 @@ async function findAccountsByEmail(db, emailLower) {
   return { matches, registry };
 }
 
-function sendJson(res, status, data) {
-  const payload = JSON.stringify(data);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+const AUTH_COOKIE = 'lib_auth_token';
+
+function getAuthSecret() {
+  loadLocalEnvIfNeeded();
+  const explicit = String(process.env.AUTH_SECRET || '').trim();
+  if (explicit) return explicit;
+  const seed = String(process.env.MONGODB_URI || 'libraone-local-secret');
+  return crypto.createHmac('sha256', 'libraone-auth-key-v1').update(seed).digest('hex');
+}
+
+function safeCompare(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a ?? '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b ?? '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function signAuthToken(payload, ttlMs) {
+  const secret = getAuthSecret();
+  const data = {
+    ...payload,
+    iat: Date.now(),
+    exp: Date.now() + ttlMs,
+  };
+  const bodyB64 = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', secret)
+    .update(bodyB64)
+    .digest('base64url');
+  return `${bodyB64}.${sigB64}`;
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req?.headers?.cookie || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function verifyAuthToken(req) {
+  try {
+    const cookies = parseCookies(req);
+    const token = cookies[AUTH_COOKIE];
+    if (!token || !token.includes('.')) return null;
+    const [bodyB64, sigB64] = token.split('.');
+    if (!bodyB64 || !sigB64) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', getAuthSecret())
+      .update(bodyB64)
+      .digest('base64url');
+    const a = Buffer.from(sigB64);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    const payload = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+    if (!payload || !payload.role || Date.now() > Number(payload.exp || 0)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function makeAuthCookieHeader(req, token, maxAgeSec) {
+  const isHttps =
+    String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https' ||
+    Boolean(process.env.VERCEL);
+  const securePart = isHttps ? '; Secure' : '';
+  return `${AUTH_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${securePart}`;
+}
+
+function getClientIp(req) {
+  const fwd = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || String(req?.socket?.remoteAddress || 'unknown');
+}
+
+async function checkRateLimit(db, bucketKey, maxAttempts, windowMs) {
+  if (!db) return { allowed: true };
+  const now = Date.now();
+  const col = db.collection('rate_limits');
+  const existing = await col.findOne({ _id: String(bucketKey) });
+  if (!existing || now > Number(existing.resetAt || 0)) {
+    await col.updateOne(
+      { _id: String(bucketKey) },
+      { $set: { count: 1, resetAt: now + windowMs } },
+      { upsert: true }
+    );
+    return { allowed: true, remaining: maxAttempts - 1 };
+  }
+  const nextCount = Number(existing.count || 0) + 1;
+  if (nextCount > maxAttempts) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((Number(existing.resetAt) - now) / 1000)),
+    };
+  }
+  await col.updateOne(
+    { _id: String(bucketKey) },
+    { $set: { count: nextCount } }
+  );
+  return { allowed: true, remaining: Math.max(0, maxAttempts - nextCount) };
+}
+
+async function clearRateLimit(db, bucketKey) {
+  if (!db) return;
+  await db.collection('rate_limits').deleteOne({ _id: String(bucketKey) }).catch(() => {});
+}
+
+function getTenantEffStatus(tenant) {
+  if (!tenant || tenant.status === 'suspended') return 'suspended';
+  if (tenant.expiresAt) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (String(tenant.expiresAt) < todayStr) return 'expired';
+  }
+  return 'active';
+}
+
+function sanitizeTenantForStudent(tenantData, studentId) {
+  if (!tenantData) return null;
+  const students = (Array.isArray(tenantData.students) ? tenantData.students : []).map((s) => {
+    if (s.id === studentId) {
+      return { ...s, pw: '' };
+    }
+    return {
+      id: s.id,
+      seat: s.seat || '',
+      plan: s.plan,
+      timeSlot: s.timeSlot || '',
+      end: s.end || '',
+      name: 'Member',
+    };
   });
+
+  const att = (Array.isArray(tenantData.att) ? tenantData.att : [])
+    .filter((x) => x && (x.sid === studentId || !x.out))
+    .map((x) =>
+      x.sid === studentId
+        ? x
+        : { sid: x.sid, seat: x.seat, out: null }
+    );
+
+  return {
+    ...tenantData,
+    adminPw: '',
+    students,
+    att,
+    pays: (Array.isArray(tenantData.pays) ? tenantData.pays : []).filter(
+      (p) => p.sid === studentId
+    ),
+    comps: (Array.isArray(tenantData.comps) ? tenantData.comps : []).filter(
+      (c) => c.sid === studentId
+    ),
+    notifications: (Array.isArray(tenantData.notifications)
+      ? tenantData.notifications
+      : []
+    ).filter((n) => n.recipientRole === 'student' && n.sid === studentId),
+    walkins: [],
+    enquiries: [],
+  };
+}
+
+function scopeBootstrapForAuth(boot, auth) {
+  if (!boot?.initialized || !boot.registry) {
+    return { initialized: false, registry: null, tenantsData: {} };
+  }
+  if (auth.role === 'superadmin') {
+    return {
+      initialized: true,
+      registry: boot.registry,
+      tenantsData: boot.tenantsData || {},
+    };
+  }
+  const myTenant = (boot.registry.tenants || []).find(
+    (t) => String(t.id) === String(auth.tenantId)
+  );
+  if (!myTenant) {
+    return { initialized: true, registry: null, tenantsData: {} };
+  }
+  if (auth.role === 'admin') {
+    return {
+      initialized: true,
+      registry: {
+        platformName: boot.registry.platformName || 'Library ERP',
+        supportPhone: boot.registry.supportPhone || '',
+        superAdmin: { username: 'superadmin', pw: '', name: 'Main Admin' },
+        saasPlans: boot.registry.saasPlans || [],
+        tenants: [myTenant],
+        saasPayments: [],
+        spid: 1,
+      },
+      tenantsData: {
+        [myTenant.id]: boot.tenantsData?.[myTenant.id] || null,
+      },
+    };
+  }
+  if (auth.role === 'student') {
+    const safeTenant = {
+      id: myTenant.id,
+      name: myTenant.name,
+      slug: myTenant.slug,
+      ownerName: myTenant.ownerName,
+      phone: myTenant.phone,
+      city: myTenant.city,
+      studentPrefix: myTenant.studentPrefix,
+      status: myTenant.status,
+      expiresAt: myTenant.expiresAt,
+    };
+    const rawTenant = boot.tenantsData?.[myTenant.id] || null;
+    return {
+      initialized: true,
+      registry: {
+        platformName: boot.registry.platformName || 'Library ERP',
+        supportPhone: boot.registry.supportPhone || '',
+        superAdmin: { username: 'superadmin', pw: '', name: 'Main Admin' },
+        saasPlans: [],
+        tenants: [safeTenant],
+        saasPayments: [],
+        spid: 1,
+      },
+      tenantsData: {
+        [myTenant.id]: sanitizeTenantForStudent(rawTenant, auth.id),
+      },
+    };
+  }
+  return { initialized: false, registry: null, tenantsData: {} };
+}
+
+function buildSecurityHeaders(req, extra = {}) {
+  const origin = String(req?.headers?.origin || '').trim();
+  const host = String(req?.headers?.host || '').trim();
+  let allowOrigin = '';
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) allowOrigin = origin;
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  const headers = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    ...extra,
+  };
+  if (allowOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowOrigin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type';
+    headers['Vary'] = 'Origin';
+  }
+  return headers;
+}
+
+function sendJson(res, status, data, req = null, extraHeaders = {}) {
+  const payload = JSON.stringify(data);
+  res.writeHead(
+    status,
+    buildSecurityHeaders(req, {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    })
+  );
   res.end(payload);
 }
 
@@ -752,11 +1017,7 @@ export default async function handler(req, res) {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    });
+    res.writeHead(204, buildSecurityHeaders(req));
     res.end();
     return;
   }
@@ -766,98 +1027,470 @@ export default async function handler(req, res) {
       await connectMongo();
       const cfg = await resolveSmtpConfig();
       const mongo = getMongoStatus();
-      return sendJson(res, 200, {
-        ok: true,
-        smtpConfigured: Boolean(cfg.host && cfg.user && cfg.pass),
-        smtpEnabled: Boolean(cfg.enabled),
-        mongoConfigured: mongo.configured,
-        mongoConnected: mongo.connected,
-        mongoDbName: mongo.dbName,
-        mongoError: mongo.error || undefined,
-      });
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          smtpConfigured: Boolean(cfg.host && cfg.user && cfg.pass),
+          smtpEnabled: Boolean(cfg.enabled),
+          mongoConfigured: mongo.configured,
+          mongoConnected: mongo.connected,
+          mongoDbName: mongo.dbName,
+        },
+        req
+      );
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/db/public') {
+      const boot = await getBootstrapData();
+      if (!boot?.initialized || !boot.registry) {
+        return sendJson(res, 200, { ok: true, freeSeatsCount: 0 }, req);
+      }
+      const firstTenant = (boot.registry.tenants || [])[0];
+      const firstData = firstTenant ? boot.tenantsData?.[firstTenant.id] : null;
+      const totalSeats = Array.isArray(firstData?.seats) ? firstData.seats.length : 0;
+      const occupied = new Set(
+        (Array.isArray(firstData?.att) ? firstData.att : [])
+          .filter((x) => !x.out && x.seat)
+          .map((x) => x.seat)
+      ).size;
+      return sendJson(
+        res,
+        200,
+        { ok: true, freeSeatsCount: Math.max(0, totalSeats - occupied) },
+        req
+      );
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/logout') {
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        req,
+        { 'Set-Cookie': makeAuthCookieHeader(req, '', 0) }
+      );
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      const u = String(body?.identifier || body?.username || '').trim();
+      const w = String(body?.password || '');
+      const roleOverride = body?.roleOverride ? String(body.roleOverride) : '';
+      if (!u || !w) {
+        return sendJson(res, 400, { ok: false, error: 'Enter ID / email and password.' }, req);
+      }
+
+      const db = await connectMongo();
+      if (!db) {
+        return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
+      }
+
+      const ip = getClientIp(req);
+      const uLower = u.toLowerCase();
+      const rlIp = await checkRateLimit(db, `login:ip:${ip}`, 20, 15 * 60 * 1000);
+      const rlUser = await checkRateLimit(db, `login:user:${ip}:${uLower}`, 10, 15 * 60 * 1000);
+      if (!rlIp.allowed || !rlUser.allowed) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, error: 'Too many failed login attempts. Please wait a few minutes.' },
+          req
+        );
+      }
+
+      const boot = await getBootstrapData();
+      if (!boot?.initialized || !boot.registry) {
+        return sendJson(res, 401, { ok: false, error: 'Wrong ID, email or password.' }, req);
+      }
+
+      const reg = boot.registry;
+      const matchesSuperAdmin = (saObj) => {
+        if (!saObj || !safeCompare(w, saObj.pw)) return false;
+        const uname = String(saObj.username || 'superadmin').trim().toLowerCase();
+        const uemail = String(saObj.email || '').trim().toLowerCase();
+        return uLower === uname || (Boolean(uemail) && uLower === uemail);
+      };
+      const matchesAdmin = (t) => {
+        if (!t || !safeCompare(w, t.adminPw)) return false;
+        const uname = String(t.adminUsername || '').trim().toLowerCase();
+        const temail = String(t.email || '').trim().toLowerCase();
+        return (
+          uLower === uname ||
+          String(t.phone || '').trim() === u ||
+          (Boolean(temail) && uLower === temail)
+        );
+      };
+
+      let matchedSession = null;
+
+      if (!roleOverride && matchesSuperAdmin(reg.superAdmin)) {
+        matchedSession = { role: 'superadmin' };
+      }
+
+      if (!matchedSession) {
+        const matchedAdmin = (reg.tenants || []).find((t) => matchesAdmin(t));
+        if (matchedAdmin && (!roleOverride || roleOverride === 'admin')) {
+          const eff = getTenantEffStatus(matchedAdmin);
+          if (eff === 'suspended') {
+            return sendJson(
+              res,
+              403,
+              {
+                ok: false,
+                error: `Admin account is blocked for ${matchedAdmin.name}. Contact Main Admin (${reg.supportPhone || ''}).`,
+              },
+              req
+            );
+          }
+          if (eff === 'expired') {
+            return sendJson(
+              res,
+              403,
+              {
+                ok: false,
+                error: `Subscription expired for ${matchedAdmin.name}. Contact Main Admin (${reg.supportPhone || ''}).`,
+              },
+              req
+            );
+          }
+          matchedSession = { role: 'admin', tenantId: matchedAdmin.id };
+        }
+      }
+
+      if (!matchedSession && roleOverride !== 'admin') {
+        for (const tenant of reg.tenants || []) {
+          const tData = boot.tenantsData?.[tenant.id];
+          const stu = (Array.isArray(tData?.students) ? tData.students : []).find(
+            (s) =>
+              (String(s.uid || '').trim().toLowerCase() === uLower ||
+                String(s.phone || '').trim() === u ||
+                (s.email && String(s.email).trim().toLowerCase() === uLower)) &&
+              safeCompare(w, s.pw)
+          );
+          if (stu) {
+            matchedSession = {
+              role: 'student',
+              tenantId: tenant.id,
+              id: stu.id,
+              uid: stu.uid,
+              phone: stu.phone,
+            };
+            break;
+          }
+        }
+      }
+
+      if (!matchedSession) {
+        return sendJson(res, 401, { ok: false, error: 'Wrong ID, email or password.' }, req);
+      }
+
+      await clearRateLimit(db, `login:user:${ip}:${uLower}`);
+      const ttlMs =
+        matchedSession.role === 'student'
+          ? 365 * 24 * 60 * 60 * 1000
+          : 30 * 24 * 60 * 60 * 1000;
+      const token = signAuthToken(matchedSession, ttlMs);
+      const scoped = scopeBootstrapForAuth(boot, matchedSession);
+
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          session: matchedSession,
+          ...scoped,
+        },
+        req,
+        { 'Set-Cookie': makeAuthCookieHeader(req, token, Math.floor(ttlMs / 1000)) }
+      );
     }
 
     if (req.method === 'GET' && urlPath === '/api/db/bootstrap') {
+      const auth = verifyAuthToken(req);
+      if (!auth) {
+        return sendJson(res, 401, { ok: false, error: 'Authentication required.' }, req);
+      }
       const boot = await getBootstrapData();
       if (!boot) {
-        return sendJson(res, 503, {
-          ok: false,
-          error: getMongoStatus().error || 'MongoDB not connected',
-        });
+        return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
       }
-      return sendJson(res, 200, { ok: true, ...boot });
+      const scoped = scopeBootstrapForAuth(boot, auth);
+      return sendJson(res, 200, { ok: true, session: auth, ...scoped }, req);
     }
 
     if (req.method === 'POST' && urlPath === '/api/db/bootstrap') {
       const body = await readJsonBody(req);
+      const existing = await getBootstrapData();
+      if (existing?.initialized) {
+        return sendJson(res, 403, { ok: false, error: 'Already initialized.' }, req);
+      }
       const seeded = await seedBootstrapData(body.registry, body.tenantsData);
-      const boot = await getBootstrapData();
-      return sendJson(res, 200, {
-        ok: Boolean(boot),
-        seeded,
-        ...(boot || {}),
-      });
+      return sendJson(res, 200, { ok: Boolean(seeded), seeded }, req);
     }
 
     if (req.method === 'PUT' && urlPath === '/api/db/registry') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'superadmin') {
+        return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+      }
       const body = await readJsonBody(req);
-      if (!body?.registry) {
-        return sendJson(res, 400, { ok: false, error: 'Missing registry payload' });
+      if (!body?.registry || typeof body.registry !== 'object') {
+        return sendJson(res, 400, { ok: false, error: 'Missing registry payload' }, req);
       }
       const saved = await saveRegistryToDb(body.registry);
       if (!saved) {
-        return sendJson(res, 503, {
-          ok: false,
-          error: getMongoStatus().error || 'MongoDB not connected',
-        });
+        return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
       }
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true }, req);
+    }
+
+    if (req.method === 'PUT' && urlPath === '/api/admin/profile') {
+      const auth = verifyAuthToken(req);
+      if (!auth || (auth.role !== 'admin' && auth.role !== 'superadmin')) {
+        return sendJson(res, 403, { ok: false, error: 'Admin access required.' }, req);
+      }
+      const body = await readJsonBody(req);
+      const targetId = auth.role === 'admin' ? String(auth.tenantId) : String(body?.tenantId || '');
+      if (!targetId) {
+        return sendJson(res, 400, { ok: false, error: 'Missing tenant ID' }, req);
+      }
+      const boot = await getBootstrapData();
+      const reg = boot?.registry;
+      const existing = (reg?.tenants || []).find((t) => String(t.id) === targetId);
+      if (!existing) {
+        return sendJson(res, 404, { ok: false, error: 'Library not found.' }, req);
+      }
+      const updates = body?.updates || {};
+      const nextUser =
+        updates.adminUsername !== undefined
+          ? String(updates.adminUsername).trim().toLowerCase()
+          : existing.adminUsername;
+      if (
+        nextUser.length < 3 ||
+        nextUser === String(reg.superAdmin?.username || 'superadmin').toLowerCase() ||
+        (reg.tenants || []).some(
+          (t) => String(t.id) !== targetId && String(t.adminUsername || '').toLowerCase() === nextUser
+        )
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'Admin username invalid or already taken.' }, req);
+      }
+      const safePatch = {
+        name: updates.name !== undefined ? String(updates.name).trim() : existing.name,
+        ownerName: updates.ownerName !== undefined ? String(updates.ownerName).trim() : existing.ownerName,
+        phone: updates.phone !== undefined ? String(updates.phone).trim() : existing.phone,
+        city: updates.city !== undefined ? String(updates.city).trim() : existing.city,
+        email: updates.email !== undefined ? String(updates.email).trim() : existing.email,
+        adminUsername: nextUser,
+        adminPw:
+          updates.adminPw !== undefined && String(updates.adminPw).trim().length >= 4
+            ? String(updates.adminPw).trim()
+            : existing.adminPw,
+      };
+      const nextReg = {
+        ...reg,
+        tenants: reg.tenants.map((t) =>
+          String(t.id) === targetId ? { ...t, ...safePatch } : t
+        ),
+      };
+      await saveRegistryToDb(nextReg);
+      const tData = await getTenantFromDb(targetId);
+      if (tData) {
+        await saveTenantToDb(targetId, { ...tData, adminPw: safePatch.adminPw });
+      }
+      return sendJson(res, 200, { ok: true }, req);
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/student/action') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'student' || !auth.tenantId || !auth.id) {
+        return sendJson(res, 403, { ok: false, error: 'Student access required.' }, req);
+      }
+      const body = await readJsonBody(req);
+      const type = String(body?.type || '').trim();
+      const tData = await getTenantFromDb(auth.tenantId);
+      if (!tData) {
+        return sendJson(res, 404, { ok: false, error: 'Library data not found.' }, req);
+      }
+      const stuIdx = (tData.students || []).findIndex((s) => s.id === auth.id);
+      if (stuIdx === -1) {
+        return sendJson(res, 404, { ok: false, error: 'Student account not found.' }, req);
+      }
+      const stu = tData.students[stuIdx];
+      let nextData = { ...tData };
+
+      if (type === 'checkin') {
+        const seat = String(body?.seat || '').trim().toUpperCase();
+        const flag = String(body?.flag || '').slice(0, 120);
+        const alreadyOpen = (nextData.att || []).some((x) => x.sid === auth.id && !x.out);
+        if (alreadyOpen) {
+          return sendJson(res, 400, { ok: false, error: 'Already checked in.' }, req);
+        }
+        if (!(nextData.seats || []).includes(seat)) {
+          return sendJson(res, 400, { ok: false, error: 'Seat does not exist.' }, req);
+        }
+        if ((nextData.att || []).some((x) => !x.out && x.seat === seat)) {
+          return sendJson(res, 400, { ok: false, error: `Seat ${seat} is occupied.` }, req);
+        }
+        const todayStr = new Date().toISOString().slice(0, 10);
+        if (!stu.end || String(stu.end) < todayStr) {
+          return sendJson(res, 400, { ok: false, error: 'Membership plan expired.' }, req);
+        }
+        const now = Number(body?.timestamp) || Date.now();
+        nextData.att = [
+          ...(nextData.att || []),
+          { sid: auth.id, seat, in: now, out: null, flag },
+        ];
+      } else if (type === 'checkout') {
+        const openIdx = (nextData.att || []).findIndex((x) => x.sid === auth.id && !x.out);
+        if (openIdx === -1) {
+          return sendJson(res, 400, { ok: false, error: 'Not checked in.' }, req);
+        }
+        const now = Number(body?.timestamp) || Date.now();
+        nextData.att = nextData.att.map((x, i) =>
+          i === openIdx ? { ...x, out: now } : x
+        );
+      } else if (type === 'add_complaint') {
+        const cat = String(body?.cat || 'Other').trim().slice(0, 60);
+        const msg = String(body?.msg || '').trim().slice(0, 1000);
+        if (msg.length < 5) {
+          return sendJson(res, 400, { ok: false, error: 'Please describe the issue.' }, req);
+        }
+        const cid = Number(nextData.cid) || 1;
+        nextData.comps = [
+          ...(nextData.comps || []),
+          {
+            id: cid,
+            sid: auth.id,
+            cat,
+            msg,
+            date: new Date().toISOString().slice(0, 10),
+            status: 'Open',
+            reply: '',
+          },
+        ];
+        nextData.cid = cid + 1;
+      } else if (type === 'reply_complaint') {
+        const compId = Number(body?.compId);
+        const text = String(body?.text || '').trim().slice(0, 1000);
+        const time = String(body?.time || '').trim().slice(0, 20);
+        if (!text) {
+          return sendJson(res, 400, { ok: false, error: 'Type a message to send.' }, req);
+        }
+        nextData.comps = (nextData.comps || []).map((c) => {
+          if (c.id !== compId || c.sid !== auth.id) return c;
+          const prevReplies =
+            c.replies || (c.reply ? [{ sender: 'admin', text: c.reply, time: c.date }] : []);
+          return {
+            ...c,
+            replies: [...prevReplies, { sender: 'student', text, time }],
+          };
+        });
+      } else if (type === 'change_password') {
+        const curPw = String(body?.currentPassword || '');
+        const newPw = String(body?.newPassword || '').trim();
+        if (!safeCompare(curPw, stu.pw)) {
+          return sendJson(res, 400, { ok: false, error: 'Current password is incorrect.' }, req);
+        }
+        if (newPw.length < 4) {
+          return sendJson(res, 400, { ok: false, error: 'Password must be at least 4 characters.' }, req);
+        }
+        nextData.students = nextData.students.map((s, idx) =>
+          idx === stuIdx ? { ...s, pw: newPw } : s
+        );
+      } else if (type === 'mark_notif_read') {
+        const nid = String(body?.notifId || '');
+        nextData.notifications = (nextData.notifications || []).map((n) =>
+          n.id === nid && n.recipientRole === 'student' && n.sid === auth.id
+            ? { ...n, read: true }
+            : n
+        );
+      } else if (type === 'mark_all_notifs_read') {
+        nextData.notifications = (nextData.notifications || []).map((n) =>
+          n.recipientRole === 'student' && n.sid === auth.id ? { ...n, read: true } : n
+        );
+      } else if (type === 'clear_read_notifs') {
+        nextData.notifications = (nextData.notifications || []).filter(
+          (n) => !(n.recipientRole === 'student' && n.sid === auth.id && n.read)
+        );
+      } else {
+        return sendJson(res, 400, { ok: false, error: 'Unsupported action.' }, req);
+      }
+
+      await saveTenantToDb(auth.tenantId, nextData);
+      return sendJson(
+        res,
+        200,
+        { ok: true, tenantData: sanitizeTenantForStudent(nextData, auth.id) },
+        req
+      );
     }
 
     if (urlPath.startsWith('/api/db/tenant/')) {
+      const auth = verifyAuthToken(req);
+      if (!auth) {
+        return sendJson(res, 401, { ok: false, error: 'Authentication required.' }, req);
+      }
       const tenantId = decodeURIComponent(urlPath.slice('/api/db/tenant/'.length)).trim();
       if (!tenantId) {
-        return sendJson(res, 400, { ok: false, error: 'Missing tenant ID' });
+        return sendJson(res, 400, { ok: false, error: 'Missing tenant ID' }, req);
       }
 
       if (req.method === 'GET') {
+        if (auth.role !== 'superadmin' && String(auth.tenantId) !== tenantId) {
+          return sendJson(res, 403, { ok: false, error: 'Access denied.' }, req);
+        }
         const data = await getTenantFromDb(tenantId);
-        return sendJson(res, 200, { ok: true, data });
+        const safeData =
+          auth.role === 'student' ? sanitizeTenantForStudent(data, auth.id) : data;
+        return sendJson(res, 200, { ok: true, data: safeData }, req);
       }
 
       if (req.method === 'PUT') {
+        if (
+          auth.role !== 'superadmin' &&
+          !(auth.role === 'admin' && String(auth.tenantId) === tenantId)
+        ) {
+          return sendJson(res, 403, { ok: false, error: 'Admin access required.' }, req);
+        }
         const body = await readJsonBody(req);
-        if (!body?.state) {
-          return sendJson(res, 400, { ok: false, error: 'Missing tenant state' });
+        if (!body?.state || typeof body.state !== 'object') {
+          return sendJson(res, 400, { ok: false, error: 'Missing tenant state' }, req);
         }
         const saved = await saveTenantToDb(tenantId, body.state);
         if (!saved) {
-          return sendJson(res, 503, {
-            ok: false,
-            error: getMongoStatus().error || 'MongoDB not connected',
-          });
+          return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
         }
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true }, req);
       }
 
       if (req.method === 'DELETE') {
+        if (auth.role !== 'superadmin') {
+          return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+        }
         const deleted = await deleteTenantFromDb(tenantId);
         if (!deleted) {
-          return sendJson(res, 503, {
-            ok: false,
-            error: getMongoStatus().error || 'MongoDB not connected',
-          });
+          return sendJson(res, 503, { ok: false, error: 'Database unavailable.' }, req);
         }
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true }, req);
       }
     }
 
     if (req.method === 'GET' && urlPath === '/api/smtp') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'superadmin') {
+        return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+      }
       const cfg = await resolveSmtpConfig();
-      return sendJson(res, 200, { ok: true, config: getPublicConfig(cfg) });
+      return sendJson(res, 200, { ok: true, config: getPublicConfig(cfg) }, req);
     }
 
     if (req.method === 'POST' && urlPath === '/api/smtp') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'superadmin') {
+        return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+      }
       const body = await readJsonBody(req);
       const prev = await resolveSmtpConfig();
       const port = Number(body.port ?? prev.port ?? 465) || 465;
@@ -872,21 +1505,27 @@ export default async function handler(req, res) {
         fromEmail: String(body.fromEmail ?? body.user ?? prev.fromEmail ?? '').trim(),
       };
       await persistSmtpConfig(next);
-      return sendJson(res, 200, { ok: true, config: getPublicConfig(next) });
+      return sendJson(res, 200, { ok: true, config: getPublicConfig(next) }, req);
     }
 
     if (req.method === 'POST' && urlPath === '/api/smtp/test') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'superadmin') {
+        return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+      }
       const body = await readJsonBody(req);
       const cfg = await resolveSmtpConfig();
       const to = String(body.to || cfg.user || '').trim();
       if (!cfg.host || !cfg.user || !cfg.pass) {
-        return sendJson(res, 400, {
-          ok: false,
-          error: 'Please save SMTP host, email and app password first.',
-        });
+        return sendJson(
+          res,
+          400,
+          { ok: false, error: 'Please save SMTP host, email and app password first.' },
+          req
+        );
       }
       if (!to || !to.includes('@')) {
-        return sendJson(res, 400, { ok: false, error: 'Enter a valid test recipient email.' });
+        return sendJson(res, 400, { ok: false, error: 'Enter a valid test recipient email.' }, req);
       }
       const transporter = createTransporter(cfg);
       await transporter.verify();
@@ -900,10 +1539,14 @@ export default async function handler(req, res) {
           <p style="margin:0;color:#475569;font-size:14px;">Your Library ERP mail server is working properly. New student welcome emails &amp; PDF receipts will now be delivered automatically.</p>
         </div>`,
       });
-      return sendJson(res, 200, { ok: true, message: `Test email sent to ${to}` });
+      return sendJson(res, 200, { ok: true, message: `Test email sent to ${to}` }, req);
     }
 
     if (req.method === 'POST' && urlPath === '/api/email/welcome') {
+      const auth = verifyAuthToken(req);
+      if (!auth || (auth.role !== 'admin' && auth.role !== 'superadmin')) {
+        return sendJson(res, 403, { ok: false, error: 'Admin access required.' }, req);
+      }
       const body = await readJsonBody(req);
       const cfg = await resolveSmtpConfig();
       if (!cfg.enabled) {
@@ -974,6 +1617,10 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST' && urlPath === '/api/email/tenant-welcome') {
+      const auth = verifyAuthToken(req);
+      if (!auth || auth.role !== 'superadmin') {
+        return sendJson(res, 403, { ok: false, error: 'Super Admin access required.' }, req);
+      }
       const body = await readJsonBody(req);
       const cfg = await resolveSmtpConfig();
       if (!cfg.enabled) {
@@ -1058,8 +1705,18 @@ export default async function handler(req, res) {
       if (!db) {
         return sendJson(res, 503, {
           ok: false,
-          error: getMongoStatus().error || 'Database unavailable right now.',
-        });
+          error: 'Database unavailable right now.',
+        }, req);
+      }
+
+      const ip = getClientIp(req);
+      const rlForgotIp = await checkRateLimit(db, `forgot:ip:${ip}`, 10, 15 * 60 * 1000);
+      const rlForgotEmail = await checkRateLimit(db, `forgot:email:${emailLower}`, 5, 15 * 60 * 1000);
+      if (!rlForgotIp.allowed || !rlForgotEmail.allowed) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many OTP requests. Please wait a few minutes and try again.',
+        }, req);
       }
 
       const { matches, registry } = await findAccountsByEmail(db, emailLower);
@@ -1125,8 +1782,18 @@ export default async function handler(req, res) {
       if (!db) {
         return sendJson(res, 503, {
           ok: false,
-          error: getMongoStatus().error || 'Database unavailable right now.',
-        });
+          error: 'Database unavailable right now.',
+        }, req);
+      }
+
+      const ip = getClientIp(req);
+      const rlForgotIp = await checkRateLimit(db, `forgot:ip:${ip}`, 10, 15 * 60 * 1000);
+      const rlForgotEmail = await checkRateLimit(db, `forgot:email:${emailLower}`, 5, 15 * 60 * 1000);
+      if (!rlForgotIp.allowed || !rlForgotEmail.allowed) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many OTP requests. Please wait a few minutes and try again.',
+        }, req);
       }
 
       const doc = await db.collection('password_resets').findOne({ _id: emailLower });
@@ -1139,12 +1806,12 @@ export default async function handler(req, res) {
       if (Number(doc.attempts || 0) >= 5) {
         return sendJson(res, 429, { ok: false, error: 'Too many wrong attempts. Please resend OTP.' });
       }
-      if (otp !== String(doc.otp)) {
+      if (!safeCompare(otp, String(doc.otp))) {
         await db.collection('password_resets').updateOne(
           { _id: emailLower },
           { $inc: { attempts: 1 } }
         );
-        return sendJson(res, 400, { ok: false, error: 'Wrong OTP. Please check your email.' });
+        return sendJson(res, 400, { ok: false, error: 'Wrong OTP. Please check your email.' }, req);
       }
 
       await db.collection('password_resets').updateOne(
@@ -1185,13 +1852,23 @@ export default async function handler(req, res) {
       if (!db) {
         return sendJson(res, 503, {
           ok: false,
-          error: getMongoStatus().error || 'Database unavailable right now.',
-        });
+          error: 'Database unavailable right now.',
+        }, req);
+      }
+
+      const ip = getClientIp(req);
+      const rlForgotIp = await checkRateLimit(db, `forgot:ip:${ip}`, 10, 15 * 60 * 1000);
+      const rlForgotEmail = await checkRateLimit(db, `forgot:email:${emailLower}`, 5, 15 * 60 * 1000);
+      if (!rlForgotIp.allowed || !rlForgotEmail.allowed) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many OTP requests. Please wait a few minutes and try again.',
+        }, req);
       }
 
       const doc = await db.collection('password_resets').findOne({ _id: emailLower });
-      if (!doc || !doc.verified || otp !== String(doc.otp)) {
-        return sendJson(res, 400, { ok: false, error: 'OTP verification required.' });
+      if (!doc || !doc.verified || !safeCompare(otp, String(doc.otp))) {
+        return sendJson(res, 400, { ok: false, error: 'OTP verification required.' }, req);
       }
       if (Date.now() > Number(doc.expiresAt || 0)) {
         return sendJson(res, 400, { ok: false, error: 'OTP expired. Please request a new OTP.' });
