@@ -276,7 +276,7 @@ export function cleanupRemovedTenantsFromStorage(activeTenantIds = []) {
 export function createDefaultSaasRegistry() {
   return {
     platformName: 'Library ERP',
-    supportPhone: '9800098000',
+    supportPhone: '9772348371',
     superAdmin: {
       username: 'superadmin',
       pw: 'super123',
@@ -306,7 +306,7 @@ export function loadSaasRegistry() {
           parsed.spid = parsed.saasPayments.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1;
         }
         if (!parsed.platformName) parsed.platformName = 'Library ERP';
-        if (!parsed.supportPhone) parsed.supportPhone = '9800098000';
+        if (!parsed.supportPhone) parsed.supportPhone = '9772348371';
         return parsed;
       }
     }
