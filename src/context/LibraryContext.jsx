@@ -337,6 +337,32 @@ export function LibraryProvider({ children }) {
     return () => window.removeEventListener('focus', refreshOnFocus);
   }, [activeTenantId, saasRegistry.tenants]);
 
+  const refreshFromDb = useCallback(async () => {
+    const boot = await fetchDbBootstrap();
+    if (!boot?.ok || !boot.initialized || !boot.registry) return false;
+    const rawReg = boot.registry;
+    const activeIds = new Set((rawReg.tenants || []).map((t) => t.id));
+    const remoteReg = {
+      ...rawReg,
+      saasPayments: (rawReg.saasPayments || []).filter(
+        (p) => !p?.tenantId || activeIds.has(p.tenantId)
+      ),
+    };
+    const remoteTenants = boot.tenantsData || {};
+    cleanupRemovedTenantsFromStorage((remoteReg.tenants || []).map((t) => t.id));
+    saveSaasRegistry(remoteReg);
+    (remoteReg.tenants || []).forEach((t) => {
+      if (remoteTenants[t.id]) {
+        const norm = normalizeTenantState(remoteTenants[t.id], t);
+        if (norm) saveTenantState(t.id, norm);
+      }
+    });
+    skipNextRegistrySyncRef.current = true;
+    setSaasRegistry(remoteReg);
+    dbHydratedRef.current = true;
+    return true;
+  }, []);
+
   // Sync rule-based student reminders & admin expiry notifications whenever students or rules update
   useEffect(() => {
     const res = syncNotificationsForState(state);
@@ -2229,6 +2255,7 @@ export function LibraryProvider({ children }) {
     deleteEnquiry,
     deleteStudent,
     updateStudentPassword,
+    refreshFromDb,
     markNotificationRead,
     markAllNotificationsRead,
     clearReadNotifications,

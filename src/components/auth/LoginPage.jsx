@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import { getFreeSeats, parseQrPayload } from '../../utils/library';
+import {
+  completePasswordReset,
+  requestPasswordResetOtp,
+  verifyPasswordResetOtp,
+} from '../../utils/emailService';
 import loginHero from '../../assets/login-hero.jpg';
 
 function BrandBookIcon() {
@@ -135,11 +140,32 @@ function ShieldCheckIcon() {
   );
 }
 
+function FieldMailIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="2.5" />
+      <path d="M4 7l8 6 8-6" />
+    </svg>
+  );
+}
+
 export function LoginPage() {
-  const { state, login, pendingQr } = useLibrary();
+  const { state, login, pendingQr, refreshFromDb, showToast } = useLibrary();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+
+  // Forgot password with Email OTP states
+  const [fpStep, setFpStep] = useState(null); // null | 'email' | 'otp' | 'reset'
+  const [fpEmail, setFpEmail] = useState('');
+  const [fpOtp, setFpOtp] = useState('');
+  const [fpAccounts, setFpAccounts] = useState([]);
+  const [fpAccountKey, setFpAccountKey] = useState('');
+  const [fpNewPw, setFpNewPw] = useState('');
+  const [fpConfirmPw, setFpConfirmPw] = useState('');
+  const [fpShowPw, setFpShowPw] = useState(false);
+  const [fpBusy, setFpBusy] = useState(false);
+  const [fpError, setFpError] = useState('');
 
   const pendingParsed = pendingQr ? parseQrPayload(pendingQr) : null;
 
@@ -153,6 +179,103 @@ export function LoginPage() {
   const handleSubmit = (e) => {
     e.preventDefault();
     login(username, password);
+  };
+
+  const openForgot = () => {
+    setFpStep('email');
+    setFpEmail(username.includes('@') ? username.trim() : '');
+    setFpOtp('');
+    setFpAccounts([]);
+    setFpAccountKey('');
+    setFpNewPw('');
+    setFpConfirmPw('');
+    setFpShowPw(false);
+    setFpError('');
+  };
+
+  const closeForgot = () => {
+    setFpStep(null);
+    setFpError('');
+    setFpBusy(false);
+  };
+
+  const handleSendOtp = async (e) => {
+    if (e) e.preventDefault();
+    const cleanEmail = fpEmail.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setFpError('Please enter your registered email address.');
+      return;
+    }
+    setFpBusy(true);
+    setFpError('');
+    const res = await requestPasswordResetOtp(cleanEmail);
+    setFpBusy(false);
+    if (!res.ok) {
+      setFpError(res.error || 'Could not send OTP.');
+      return;
+    }
+    setFpAccounts(res.accounts || []);
+    setFpAccountKey(res.accounts?.[0]?.key || '');
+    setFpOtp('');
+    setFpStep('otp');
+    showToast(`OTP sent to ${cleanEmail}`);
+  };
+
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    const cleanOtp = fpOtp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setFpError('Enter the 6-digit OTP sent to your email.');
+      return;
+    }
+    setFpBusy(true);
+    setFpError('');
+    const res = await verifyPasswordResetOtp(fpEmail.trim(), cleanOtp);
+    setFpBusy(false);
+    if (!res.ok) {
+      setFpError(res.error || 'Invalid OTP.');
+      return;
+    }
+    if (res.accounts?.length) {
+      setFpAccounts(res.accounts);
+      setFpAccountKey(res.accounts[0].key);
+    }
+    setFpNewPw('');
+    setFpConfirmPw('');
+    setFpStep('reset');
+    showToast('OTP verified! Set your new password.');
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    const cleanNew = fpNewPw.trim();
+    if (cleanNew.length < 4) {
+      setFpError('New password must be at least 4 characters.');
+      return;
+    }
+    if (cleanNew !== fpConfirmPw.trim()) {
+      setFpError('New password and confirm password do not match.');
+      return;
+    }
+    setFpBusy(true);
+    setFpError('');
+    const res = await completePasswordReset({
+      email: fpEmail.trim(),
+      otp: fpOtp.trim(),
+      newPassword: cleanNew,
+      accountKey: fpAccountKey,
+    });
+    if (!res.ok) {
+      setFpBusy(false);
+      setFpError(res.error || 'Could not reset password.');
+      return;
+    }
+    await refreshFromDb();
+    setFpBusy(false);
+    if (res.loginId) setUsername(res.loginId);
+    setPassword('');
+    setFpStep(null);
+    showToast('Password updated! Please sign in with your new password.');
   };
 
   return (
@@ -238,91 +361,298 @@ export function LoginPage() {
           {/* RIGHT FLOATING GLASS LOGIN CARD */}
           <div className="ln-form">
             <div className="ln-card-glow" aria-hidden="true" />
-            <form className="ln-card" onSubmit={handleSubmit} noValidate>
-              <div className="ln-card-head">
-                <div className="ln-head-badge">
-                  <GradCapFilledIcon />
+
+            {fpStep === null ? (
+              <form className="ln-card" onSubmit={handleSubmit} noValidate>
+                <div className="ln-card-head">
+                  <div className="ln-head-badge">
+                    <GradCapFilledIcon />
+                  </div>
+                  <div className="ln-head-copy">
+                    <h1>Welcome back</h1>
+                    <div className="ln-head-sub">
+                      Sign in to continue to your account
+                      <svg className="ln-sub-swoosh" viewBox="0 0 96 10" fill="none" aria-hidden="true">
+                        <path
+                          d="M2 7C30 2 66 2 94 5.5"
+                          stroke="#7c5dfa"
+                          strokeWidth="2.3"
+                          strokeLinecap="round"
+                          strokeOpacity="0.72"
+                        />
+                      </svg>
+                    </div>
+                  </div>
                 </div>
-                <div className="ln-head-copy">
-                  <h1>Welcome back</h1>
-                  <div className="ln-head-sub">
-                    Sign in to continue to your account
-                    <svg className="ln-sub-swoosh" viewBox="0 0 96 10" fill="none" aria-hidden="true">
-                      <path
-                        d="M2 7C30 2 66 2 94 5.5"
-                        stroke="#7c5dfa"
-                        strokeWidth="2.3"
-                        strokeLinecap="round"
-                        strokeOpacity="0.72"
+
+                <div className="ln-fields">
+                  {pendingParsed && (
+                    <div className="ln-qr-banner" role="status">
+                      <strong>
+                        {pendingParsed.type === 'seat'
+                          ? `Seat ${pendingParsed.seat} QR Scanned`
+                          : 'Desk QR Scanned'}
+                      </strong>
+                      <span>
+                        Sign in once to mark Entry / Exit. Your login stays active until you log out.
+                      </span>
+                    </div>
+                  )}
+
+                  <label className="ln-f" htmlFor="lu">
+                    <span>ID, Mobile or Username</span>
+                    <div className="ln-input-wrap">
+                      <FieldUserIcon />
+                      <input
+                        id="lu"
+                        autoComplete="username"
+                        placeholder="Enter Student ID, mobile or username"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        autoFocus
                       />
-                    </svg>
+                    </div>
+                  </label>
+
+                  <label className="ln-f" htmlFor="lw">
+                    <div className="ln-f-row">
+                      <span>Password</span>
+                      <button
+                        type="button"
+                        className="ln-forgot-btn"
+                        onClick={openForgot}
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                    <div className="ln-input-wrap">
+                      <FieldLockIcon />
+                      <input
+                        id="lw"
+                        type={showPw ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="ln-eye"
+                        onClick={() => setShowPw((v) => !v)}
+                        aria-label={showPw ? 'Hide password' : 'Show password'}
+                      >
+                        <EyeIcon off={showPw} />
+                      </button>
+                    </div>
+                  </label>
+                </div>
+
+                <button type="submit" className="ln-submit">
+                  <SignInArrowIcon />
+                  <span>Sign In</span>
+                </button>
+
+                <div className="ln-auto-note">
+                  <ShieldCheckIcon />
+                  <span>Auto-detects Admin, Student &amp; Main Admin</span>
+                </div>
+              </form>
+            ) : fpStep === 'email' ? (
+              <form className="ln-card" onSubmit={handleSendOtp} noValidate>
+                <div className="ln-card-head">
+                  <div className="ln-head-badge">
+                    <GradCapFilledIcon />
+                  </div>
+                  <div className="ln-head-copy">
+                    <h1>Forgot password</h1>
+                    <div className="ln-head-sub">
+                      Enter your registered email to receive OTP
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="ln-fields">
-                {pendingParsed && (
-                  <div className="ln-qr-banner" role="status">
-                    <strong>
-                      {pendingParsed.type === 'seat'
-                        ? `Seat ${pendingParsed.seat} QR Scanned`
-                        : 'Desk QR Scanned'}
-                    </strong>
-                    <span>
-                      Sign in once to mark Entry / Exit. Your login stays active until you log out.
-                    </span>
+                <div className="ln-fields">
+                  {fpError && <div className="ln-fp-err">{fpError}</div>}
+
+                  <label className="ln-f" htmlFor="fp-email">
+                    <span>Registered Email</span>
+                    <div className="ln-input-wrap">
+                      <FieldMailIcon />
+                      <input
+                        id="fp-email"
+                        type="email"
+                        autoComplete="email"
+                        placeholder="you@example.com"
+                        value={fpEmail}
+                        onChange={(e) => setFpEmail(e.target.value)}
+                        autoFocus
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                <button type="submit" className="ln-submit" disabled={fpBusy}>
+                  <span>{fpBusy ? 'Sending OTP...' : 'Send OTP'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="ln-back-btn"
+                  onClick={closeForgot}
+                >
+                  ← Back to Sign In
+                </button>
+              </form>
+            ) : fpStep === 'otp' ? (
+              <form className="ln-card" onSubmit={handleVerifyOtp} noValidate>
+                <div className="ln-card-head">
+                  <div className="ln-head-badge">
+                    <GradCapFilledIcon />
                   </div>
-                )}
-
-                <label className="ln-f" htmlFor="lu">
-                  <span>ID, Mobile or Username</span>
-                  <div className="ln-input-wrap">
-                    <FieldUserIcon />
-                    <input
-                      id="lu"
-                      autoComplete="username"
-                      placeholder="Enter Student ID, mobile or username"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      autoFocus
-                    />
+                  <div className="ln-head-copy">
+                    <h1>Verify OTP</h1>
+                    <div className="ln-head-sub">
+                      Enter 6-digit code sent to {fpEmail}
+                    </div>
                   </div>
-                </label>
+                </div>
 
-                <label className="ln-f" htmlFor="lw">
-                  <span>Password</span>
-                  <div className="ln-input-wrap">
-                    <FieldLockIcon />
-                    <input
-                      id="lw"
-                      type={showPw ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="ln-eye"
-                      onClick={() => setShowPw((v) => !v)}
-                      aria-label={showPw ? 'Hide password' : 'Show password'}
-                    >
-                      <EyeIcon off={showPw} />
-                    </button>
+                <div className="ln-fields">
+                  {fpError && <div className="ln-fp-err">{fpError}</div>}
+
+                  <label className="ln-f" htmlFor="fp-otp">
+                    <div className="ln-f-row">
+                      <span>Email OTP</span>
+                      <button
+                        type="button"
+                        className="ln-forgot-btn"
+                        disabled={fpBusy}
+                        onClick={() => handleSendOtp()}
+                      >
+                        Resend OTP
+                      </button>
+                    </div>
+                    <div className="ln-input-wrap">
+                      <FieldLockIcon />
+                      <input
+                        id="fp-otp"
+                        className="ln-otp-input"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="6-digit OTP"
+                        value={fpOtp}
+                        onChange={(e) => setFpOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        autoFocus
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                <button type="submit" className="ln-submit" disabled={fpBusy}>
+                  <span>{fpBusy ? 'Verifying...' : 'Verify OTP'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="ln-back-btn"
+                  onClick={() => {
+                    setFpError('');
+                    setFpStep('email');
+                  }}
+                >
+                  ← Change Email
+                </button>
+              </form>
+            ) : (
+              <form className="ln-card" onSubmit={handleResetPassword} noValidate>
+                <div className="ln-card-head">
+                  <div className="ln-head-badge">
+                    <GradCapFilledIcon />
                   </div>
-                </label>
-              </div>
+                  <div className="ln-head-copy">
+                    <h1>New password</h1>
+                    <div className="ln-head-sub">
+                      OTP verified · set your new password
+                    </div>
+                  </div>
+                </div>
 
-              <button type="submit" className="ln-submit">
-                <SignInArrowIcon />
-                <span>Sign In</span>
-              </button>
+                <div className="ln-fields">
+                  {fpError && <div className="ln-fp-err">{fpError}</div>}
 
-              <div className="ln-auto-note">
-                <ShieldCheckIcon />
-                <span>Auto-detects Admin, Student &amp; Main Admin</span>
-              </div>
-            </form>
+                  {fpAccounts.length > 1 ? (
+                    <label className="ln-f" htmlFor="fp-acc">
+                      <span>Select Account</span>
+                      <select
+                        id="fp-acc"
+                        className="ln-fp-select"
+                        value={fpAccountKey}
+                        onChange={(e) => setFpAccountKey(e.target.value)}
+                      >
+                        {fpAccounts.map((acc) => (
+                          <option key={acc.key} value={acc.key}>
+                            {acc.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : fpAccounts[0] ? (
+                    <div className="ln-fp-note">
+                      Account: <strong>{fpAccounts[0].label}</strong>
+                    </div>
+                  ) : null}
+
+                  <label className="ln-f" htmlFor="fp-new-pw">
+                    <span>New Password</span>
+                    <div className="ln-input-wrap">
+                      <FieldLockIcon />
+                      <input
+                        id="fp-new-pw"
+                        type={fpShowPw ? 'text' : 'password'}
+                        placeholder="Minimum 4 characters"
+                        value={fpNewPw}
+                        onChange={(e) => setFpNewPw(e.target.value)}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        className="ln-eye"
+                        onClick={() => setFpShowPw((v) => !v)}
+                        aria-label={fpShowPw ? 'Hide password' : 'Show password'}
+                      >
+                        <EyeIcon off={fpShowPw} />
+                      </button>
+                    </div>
+                  </label>
+
+                  <label className="ln-f" htmlFor="fp-confirm-pw">
+                    <span>Confirm New Password</span>
+                    <div className="ln-input-wrap">
+                      <FieldLockIcon />
+                      <input
+                        id="fp-confirm-pw"
+                        type={fpShowPw ? 'text' : 'password'}
+                        placeholder="Re-enter new password"
+                        value={fpConfirmPw}
+                        onChange={(e) => setFpConfirmPw(e.target.value)}
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                <button type="submit" className="ln-submit" disabled={fpBusy}>
+                  <span>{fpBusy ? 'Saving...' : 'Save New Password'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="ln-back-btn"
+                  onClick={closeForgot}
+                >
+                  ← Back to Sign In
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>

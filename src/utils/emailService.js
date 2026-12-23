@@ -171,3 +171,54 @@ export async function sendTenantWelcomeEmail({
     return { ok: false, offline: true, error: normalizeServerError(err) };
   }
 }
+
+export async function requestPasswordResetOtp(email) {
+  try {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not send OTP.' };
+    }
+    return { ok: true, message: data.message, accounts: data.accounts || [] };
+  } catch (err) {
+    return { ok: false, error: normalizeServerError(err) };
+  }
+}
+
+export async function verifyPasswordResetOtp(email, otp) {
+  try {
+    const res = await fetch('/api/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, otp }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'OTP verification failed.' };
+    }
+    return { ok: true, accounts: data.accounts || [] };
+  } catch (err) {
+    return { ok: false, error: normalizeServerError(err) };
+  }
+}
+
+export async function completePasswordReset({ email, otp, newPassword, accountKey }) {
+  try {
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, otp, newPassword, accountKey }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not reset password.' };
+    }
+    return { ok: true, message: data.message, loginId: data.loginId || '' };
+  } catch (err) {
+    return { ok: false, error: normalizeServerError(err) };
+  }
+}

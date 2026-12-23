@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -616,6 +617,94 @@ function buildTenantWelcomeEmailHtml({
 </html>`;
 }
 
+function buildOtpEmailHtml({ otp, platformName, accounts = [] }) {
+  const plat = esc(platformName || 'Library ERP');
+  const code = esc(otp);
+  const accList = accounts
+    .map((a) => `<li style="margin:3px 0;color:#334155;">${esc(a.label)}</li>`)
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Password Reset OTP</title></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:'Segoe UI',Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:28px 14px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 12px 32px rgba(15,23,42,0.08);">
+        <tr><td style="background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 100%);padding:22px 26px;border-bottom:4px solid #6366f1;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#a5b4fc;margin-bottom:4px;">${plat}</div>
+          <div style="font-size:21px;font-weight:800;color:#ffffff;">Password Reset OTP</div>
+        </td></tr>
+        <tr><td style="padding:24px 26px;">
+          <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">Use the verification code below to reset your password. This OTP is valid for <strong>10 minutes</strong>.</p>
+          <div style="background:#eef2ff;border:1.5px solid #6366f1;border-radius:12px;padding:18px;text-align:center;margin:14px 0 18px;">
+            <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#4338ca;margin-bottom:6px;">Your 6-Digit OTP</div>
+            <div style="font-size:32px;font-weight:800;letter-spacing:8px;color:#1e1b4b;font-family:Consolas,monospace;">${code}</div>
+          </div>
+          ${accList ? `<div style="font-size:12.5px;color:#64748b;margin-bottom:8px;">Matching account(s):<ul style="margin:6px 0 0;padding-left:18px;">${accList}</ul></div>` : ''}
+          <p style="margin:14px 0 0;font-size:12px;color:#94a3b8;">If you did not request a password reset, you can safely ignore this email.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+async function findAccountsByEmail(db, emailLower) {
+  const matches = [];
+  const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+  const registry = metaDoc?.registry;
+
+  if (registry?.superAdmin) {
+    const sa = registry.superAdmin;
+    if (String(sa.email || '').trim().toLowerCase() === emailLower) {
+      matches.push({
+        key: 'superadmin',
+        role: 'superadmin',
+        label: `Super Admin (${sa.username || 'superadmin'})`,
+        loginId: sa.username || 'superadmin',
+      });
+    }
+  }
+
+  const tenantNameMap = new Map();
+  for (const t of registry?.tenants || []) {
+    if (!t?.id) continue;
+    tenantNameMap.set(String(t.id), String(t.name || 'Library'));
+    if (String(t.email || '').trim().toLowerCase() === emailLower) {
+      matches.push({
+        key: `admin:${t.id}`,
+        role: 'admin',
+        tenantId: String(t.id),
+        label: `${t.name || 'Library'} · Admin (${t.adminUsername})`,
+        loginId: t.adminUsername,
+      });
+    }
+  }
+
+  const tenantDocs = await db.collection('tenants').find({}).toArray();
+  for (const doc of tenantDocs) {
+    const tid = String(doc?._id || '');
+    const libName = tenantNameMap.get(tid) || 'Library';
+    const students = Array.isArray(doc?.data?.students) ? doc.data.students : [];
+    for (const stu of students) {
+      if (String(stu?.email || '').trim().toLowerCase() === emailLower) {
+        matches.push({
+          key: `student:${tid}:${stu.id}`,
+          role: 'student',
+          tenantId: tid,
+          studentId: stu.id,
+          label: `${stu.name || 'Student'} (${stu.uid || stu.phone}) · ${libName}`,
+          loginId: stu.uid || stu.phone || emailLower,
+        });
+      }
+    }
+  }
+
+  return { matches, registry };
+}
+
 function sendJson(res, status, data) {
   const payload = JSON.stringify(data);
   res.writeHead(status, {
@@ -956,6 +1045,209 @@ export default async function handler(req, res) {
       });
 
       return sendJson(res, 200, { ok: true, messageId: info.messageId, to: recipient });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/forgot-password') {
+      const body = await readJsonBody(req);
+      const emailLower = String(body?.email || '').trim().toLowerCase();
+      if (!emailLower || !emailLower.includes('@')) {
+        return sendJson(res, 400, { ok: false, error: 'Enter a valid email address.' });
+      }
+
+      const db = await connectMongo();
+      if (!db) {
+        return sendJson(res, 503, {
+          ok: false,
+          error: getMongoStatus().error || 'Database unavailable right now.',
+        });
+      }
+
+      const { matches, registry } = await findAccountsByEmail(db, emailLower);
+      if (matches.length === 0) {
+        return sendJson(res, 404, {
+          ok: false,
+          error: 'No account found with this email address.',
+        });
+      }
+
+      const cfg = await resolveSmtpConfig();
+      if (!cfg.host || !cfg.user || !cfg.pass) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Email (SMTP) is not configured yet. Contact support.',
+        });
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const expiresAt = Date.now() + 10 * 60 * 1000;
+      await db.collection('password_resets').updateOne(
+        { _id: emailLower },
+        {
+          $set: {
+            otp,
+            expiresAt,
+            attempts: 0,
+            verified: false,
+            matches,
+            createdAt: new Date(),
+          },
+        },
+        { upsert: true }
+      );
+
+      const plat = String(registry?.platformName || cfg.fromName || 'Library ERP').trim();
+      const fromAddr = cfg.fromEmail || cfg.user;
+      const transporter = createTransporter(cfg);
+      await transporter.sendMail({
+        from: `"${plat}" <${fromAddr}>`,
+        to: emailLower,
+        subject: `${plat} - Password Reset OTP (${otp})`,
+        text: `Your ${plat} password reset OTP is ${otp}. It is valid for 10 minutes.`,
+        html: buildOtpEmailHtml({ otp, platformName: plat, accounts: matches }),
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        message: `OTP sent to ${emailLower}`,
+        accounts: matches.map((m) => ({ key: m.key, label: m.label, role: m.role })),
+      });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/verify-otp') {
+      const body = await readJsonBody(req);
+      const emailLower = String(body?.email || '').trim().toLowerCase();
+      const otp = String(body?.otp || '').trim();
+      if (!emailLower || !/^\d{6}$/.test(otp)) {
+        return sendJson(res, 400, { ok: false, error: 'Enter the 6-digit OTP.' });
+      }
+
+      const db = await connectMongo();
+      if (!db) {
+        return sendJson(res, 503, {
+          ok: false,
+          error: getMongoStatus().error || 'Database unavailable right now.',
+        });
+      }
+
+      const doc = await db.collection('password_resets').findOne({ _id: emailLower });
+      if (!doc) {
+        return sendJson(res, 400, { ok: false, error: 'No OTP request found. Please resend OTP.' });
+      }
+      if (Date.now() > Number(doc.expiresAt || 0)) {
+        return sendJson(res, 400, { ok: false, error: 'OTP expired. Please request a new OTP.' });
+      }
+      if (Number(doc.attempts || 0) >= 5) {
+        return sendJson(res, 429, { ok: false, error: 'Too many wrong attempts. Please resend OTP.' });
+      }
+      if (otp !== String(doc.otp)) {
+        await db.collection('password_resets').updateOne(
+          { _id: emailLower },
+          { $inc: { attempts: 1 } }
+        );
+        return sendJson(res, 400, { ok: false, error: 'Wrong OTP. Please check your email.' });
+      }
+
+      await db.collection('password_resets').updateOne(
+        { _id: emailLower },
+        { $set: { verified: true, verifiedAt: Date.now() } }
+      );
+
+      const matches = Array.isArray(doc.matches) ? doc.matches : [];
+      return sendJson(res, 200, {
+        ok: true,
+        accounts: matches.map((m) => ({
+          key: m.key,
+          label: m.label,
+          role: m.role,
+          loginId: m.loginId,
+        })),
+      });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/auth/reset-password') {
+      const body = await readJsonBody(req);
+      const emailLower = String(body?.email || '').trim().toLowerCase();
+      const otp = String(body?.otp || '').trim();
+      const newPassword = String(body?.newPassword || '').trim();
+      const accountKey = String(body?.accountKey || '').trim();
+
+      if (!emailLower || !/^\d{6}$/.test(otp)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid OTP verification.' });
+      }
+      if (newPassword.length < 4) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'New password must be at least 4 characters.',
+        });
+      }
+
+      const db = await connectMongo();
+      if (!db) {
+        return sendJson(res, 503, {
+          ok: false,
+          error: getMongoStatus().error || 'Database unavailable right now.',
+        });
+      }
+
+      const doc = await db.collection('password_resets').findOne({ _id: emailLower });
+      if (!doc || !doc.verified || otp !== String(doc.otp)) {
+        return sendJson(res, 400, { ok: false, error: 'OTP verification required.' });
+      }
+      if (Date.now() > Number(doc.expiresAt || 0)) {
+        return sendJson(res, 400, { ok: false, error: 'OTP expired. Please request a new OTP.' });
+      }
+
+      const matches = Array.isArray(doc.matches) ? doc.matches : [];
+      const target =
+        (accountKey && matches.find((m) => m.key === accountKey)) || matches[0];
+      if (!target) {
+        return sendJson(res, 404, { ok: false, error: 'Target account not found.' });
+      }
+
+      if (target.role === 'superadmin') {
+        const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+        if (metaDoc?.registry?.superAdmin) {
+          const nextReg = {
+            ...metaDoc.registry,
+            superAdmin: { ...metaDoc.registry.superAdmin, pw: newPassword },
+          };
+          await saveRegistryToDb(nextReg);
+        }
+      } else if (target.role === 'admin') {
+        const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+        if (metaDoc?.registry) {
+          const nextReg = {
+            ...metaDoc.registry,
+            tenants: (metaDoc.registry.tenants || []).map((t) =>
+              String(t.id) === String(target.tenantId)
+                ? { ...t, adminPw: newPassword }
+                : t
+            ),
+          };
+          await saveRegistryToDb(nextReg);
+        }
+        const tData = await getTenantFromDb(target.tenantId);
+        if (tData) {
+          await saveTenantToDb(target.tenantId, { ...tData, adminPw: newPassword });
+        }
+      } else if (target.role === 'student') {
+        const tData = await getTenantFromDb(target.tenantId);
+        if (!tData || !Array.isArray(tData.students)) {
+          return sendJson(res, 404, { ok: false, error: 'Student record not found.' });
+        }
+        const nextStudents = tData.students.map((stu) =>
+          stu.id === target.studentId ? { ...stu, pw: newPassword } : stu
+        );
+        await saveTenantToDb(target.tenantId, { ...tData, students: nextStudents });
+      }
+
+      await db.collection('password_resets').deleteOne({ _id: emailLower });
+
+      return sendJson(res, 200, {
+        ok: true,
+        message: 'Password updated successfully! You can now sign in.',
+        loginId: target.loginId || emailLower,
+      });
     }
 
     return sendJson(res, 404, { ok: false, error: 'Not found' });
