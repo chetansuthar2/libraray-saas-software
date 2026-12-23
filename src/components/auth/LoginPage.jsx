@@ -400,13 +400,13 @@ export function LoginPage() {
                   )}
 
                   <label className="ln-f" htmlFor="lu">
-                    <span>ID, Mobile or Username</span>
+                    <span>ID, Mobile, Email or Username</span>
                     <div className="ln-input-wrap">
                       <FieldUserIcon />
                       <input
                         id="lu"
                         autoComplete="username"
-                        placeholder="Enter Student ID, mobile or username"
+                        placeholder="Enter ID, mobile, email or username"
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         autoFocus

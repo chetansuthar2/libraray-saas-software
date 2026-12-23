@@ -501,13 +501,26 @@ export function LibraryProvider({ children }) {
       }
       const reg = dbHydratedRef.current ? loadSaasRegistry() : saasRegistry;
 
+      const uLower = u.toLowerCase();
+      const matchesSuperAdmin = (saObj) => {
+        if (!saObj || w !== saObj.pw) return false;
+        const uname = String(saObj.username || 'superadmin').trim().toLowerCase();
+        const uemail = String(saObj.email || '').trim().toLowerCase();
+        return uLower === uname || (Boolean(uemail) && uLower === uemail);
+      };
+      const matchesTenantAdmin = (t) => {
+        if (!t || t.adminPw !== w) return false;
+        const uname = String(t.adminUsername || '').trim().toLowerCase();
+        const temail = String(t.email || '').trim().toLowerCase();
+        return (
+          uLower === uname ||
+          String(t.phone || '').trim() === u ||
+          (Boolean(temail) && uLower === temail)
+        );
+      };
+
       // 1. Check Super Admin (Main Admin)
-      const sa = reg.superAdmin;
-      if (
-        !roleOverride &&
-        u.toLowerCase() === String(sa?.username || 'superadmin').toLowerCase() &&
-        w === sa?.pw
-      ) {
+      if (!roleOverride && matchesSuperAdmin(reg.superAdmin)) {
         const saSess = { role: 'superadmin' };
         setSession(saSess);
         setState((prev) => ({ ...prev, sess: saSess }));
@@ -568,11 +581,7 @@ export function LibraryProvider({ children }) {
 
       // Explicit role override path (legacy demoLogin compatibility)
       if (roleOverride === 'admin') {
-        const matchTenant = reg.tenants.find(
-          (t) =>
-            String(t.adminUsername || '').toLowerCase() === u.toLowerCase() &&
-            t.adminPw === w
-        );
+        const matchTenant = reg.tenants.find((t) => matchesTenantAdmin(t));
         if (!matchTenant) {
           showToast('Wrong username or password');
           return false;
@@ -582,12 +591,7 @@ export function LibraryProvider({ children }) {
       }
 
       // 2. Auto-detect any Library Admin across all SaaS tenants
-      const matchedTenantAdmin = reg.tenants.find(
-        (t) =>
-          (String(t.adminUsername || '').toLowerCase() === u.toLowerCase() ||
-            String(t.phone || '') === u) &&
-          t.adminPw === w
-      );
+      const matchedTenantAdmin = reg.tenants.find((t) => matchesTenantAdmin(t));
       if (matchedTenantAdmin) {
         if (!verifyAdminAccess(matchedTenantAdmin)) return false;
         return enterTenantAsAdmin(matchedTenantAdmin);
@@ -616,12 +620,7 @@ export function LibraryProvider({ children }) {
         setSaasRegistry(freshReg);
         dbHydratedRef.current = true;
 
-        const freshSa = freshReg.superAdmin;
-        if (
-          !roleOverride &&
-          u.toLowerCase() === String(freshSa?.username || 'superadmin').toLowerCase() &&
-          w === freshSa?.pw
-        ) {
+        if (!roleOverride && matchesSuperAdmin(freshReg.superAdmin)) {
           const saSess = { role: 'superadmin' };
           setSession(saSess);
           setState((prev) => ({ ...prev, sess: saSess }));
@@ -631,12 +630,7 @@ export function LibraryProvider({ children }) {
           return true;
         }
 
-        const freshAdmin = freshReg.tenants.find(
-          (t) =>
-            (String(t.adminUsername || '').toLowerCase() === u.toLowerCase() ||
-              String(t.phone || '') === u) &&
-            t.adminPw === w
-        );
+        const freshAdmin = freshReg.tenants.find((t) => matchesTenantAdmin(t));
         if (freshAdmin && (!roleOverride || roleOverride === 'admin')) {
           if (!verifyAdminAccess(freshAdmin)) return false;
           return enterTenantAsAdmin(freshAdmin);

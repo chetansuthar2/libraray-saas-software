@@ -428,7 +428,9 @@ export function findStudentAcrossTenants(tenants, identifier, password) {
       const students = Array.isArray(data?.students) ? data.students : [];
       const student = students.find(
         (s) =>
-          (String(s.uid || '').toLowerCase() === u || String(s.phone || '') === u) &&
+          (String(s.uid || '').toLowerCase() === u ||
+            String(s.phone || '') === u ||
+            (s.email && String(s.email).trim().toLowerCase() === u)) &&
           s.pw === w
       );
       if (student) {
