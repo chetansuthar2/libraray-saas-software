@@ -318,9 +318,25 @@ async function saveTenantToDb(tenantId, tenantState) {
 async function deleteTenantFromDb(tenantId) {
   const db = await connectMongo();
   if (!db || !tenantId) return false;
-  await db.collection('tenants').deleteOne({ _id: String(tenantId) });
-  await db.collection('admins').deleteOne({ _id: String(tenantId) });
-  await db.collection('students').deleteMany({ tenantId: String(tenantId) });
+  const tid = String(tenantId);
+  await db.collection('tenants').deleteOne({ _id: tid });
+  await db.collection('admins').deleteOne({ _id: tid });
+  await db.collection('students').deleteMany({ tenantId: tid });
+  const metaDoc = await db.collection('app_meta').findOne({ _id: 'main' });
+  if (metaDoc?.registry) {
+    const nextReg = {
+      ...metaDoc.registry,
+      tenants: (metaDoc.registry.tenants || []).filter((t) => String(t.id) !== tid),
+      saasPayments: (metaDoc.registry.saasPayments || []).filter(
+        (p) => String(p.tenantId || '') !== tid
+      ),
+    };
+    await db.collection('app_meta').updateOne(
+      { _id: 'main' },
+      { $set: { registry: nextReg, updatedAt: new Date() } },
+      { upsert: true }
+    );
+  }
   return true;
 }
 

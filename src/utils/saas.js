@@ -301,7 +301,14 @@ export function loadSaasRegistry() {
           const customDef = DEFAULT_SAAS_PLANS.find((p) => p.id === 'custom');
           if (customDef) parsed.saasPlans.push({ ...customDef });
         }
-        if (!Array.isArray(parsed.saasPayments)) parsed.saasPayments = [];
+        const activeTenantIds = new Set(parsed.tenants.map((t) => t.id));
+        if (!Array.isArray(parsed.saasPayments)) {
+          parsed.saasPayments = [];
+        } else {
+          parsed.saasPayments = parsed.saasPayments.filter(
+            (p) => !p?.tenantId || activeTenantIds.has(p.tenantId)
+          );
+        }
         if (!parsed.spid) {
           parsed.spid = parsed.saasPayments.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1;
         }

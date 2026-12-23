@@ -266,7 +266,14 @@ export function LibraryProvider({ children }) {
         return;
       }
 
-      const remoteReg = boot.registry;
+      const rawReg = boot.registry;
+      const activeIds = new Set((rawReg.tenants || []).map((t) => t.id));
+      const remoteReg = {
+        ...rawReg,
+        saasPayments: (rawReg.saasPayments || []).filter(
+          (p) => !p?.tenantId || activeIds.has(p.tenantId)
+        ),
+      };
       const remoteTenants = boot.tenantsData || {};
       cleanupRemovedTenantsFromStorage((remoteReg.tenants || []).map((t) => t.id));
       saveSaasRegistry(remoteReg);
@@ -1034,15 +1041,23 @@ export function LibraryProvider({ children }) {
       if (dbHydratedRef.current) {
         deleteTenantInDb(tenantId);
       }
+      const remainingTenants = saasRegistry.tenants.filter((t) => t.id !== tenantId);
       setSaasRegistry((prev) => ({
         ...prev,
         tenants: prev.tenants.filter((t) => t.id !== tenantId),
+        saasPayments: (prev.saasPayments || []).filter((p) => p.tenantId !== tenantId),
       }));
       if (activeTenantId === tenantId) {
-        setActiveTenantId(saasRegistry.tenants.find((t) => t.id !== tenantId)?.id || null);
+        const nextTenant = remainingTenants[0] || null;
+        skipNextTenantSyncRef.current = true;
+        setActiveTenantId(nextTenant?.id || null);
+        setState((prev) => ({
+          ...(nextTenant ? loadTenantState(nextTenant) : createEmptyShellState()),
+          sess: prev.sess,
+        }));
       }
       setSaasVersion((v) => v + 1);
-      showToast(`${target.name} removed`);
+      showToast(`${target.name} and all its data removed`);
     },
     [saasRegistry.tenants, activeTenantId, showToast]
   );
