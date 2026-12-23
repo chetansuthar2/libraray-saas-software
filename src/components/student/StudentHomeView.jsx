@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import {
   SH,
@@ -16,7 +16,20 @@ import { NavIcon } from '../common/Icons';
 import { RingChart } from '../common/RingChart';
 
 export function StudentHomeView() {
-  const { state, currentStudent: s, setView, markNotificationRead } = useLibrary();
+  const {
+    state,
+    currentStudent: s,
+    setView,
+    markNotificationRead,
+    updateStudentPassword,
+    showToast,
+  } = useLibrary();
+
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+
   if (!s) return null;
 
   const myReminders = (state.notifications || []).filter(
@@ -169,6 +182,81 @@ export function StudentHomeView() {
               <span>ID proof</span>
               <b className="t">{s.idProof || '-'}</b>
             </div>
+          </div>
+
+          <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--bd)' }}>
+            {!pwOpen ? (
+              <button
+                type="button"
+                className="b s sm"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  setCurPw('');
+                  setNewPw('');
+                  setConfirmPw('');
+                  setPwOpen(true);
+                }}
+              >
+                Change Password
+              </button>
+            ) : (
+              <form
+                style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (curPw !== s.pw) {
+                    showToast('Current password is incorrect');
+                    return;
+                  }
+                  const cleanNew = newPw.trim();
+                  if (cleanNew.length < 4) {
+                    showToast('New password must be at least 4 characters');
+                    return;
+                  }
+                  if (cleanNew !== confirmPw.trim()) {
+                    showToast('New password and confirm password do not match');
+                    return;
+                  }
+                  if (updateStudentPassword(s.id, cleanNew)) {
+                    setPwOpen(false);
+                    setCurPw('');
+                    setNewPw('');
+                    setConfirmPw('');
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  placeholder="Current password"
+                  value={curPw}
+                  onChange={(e) => setCurPw(e.target.value)}
+                />
+                <input
+                  type="password"
+                  placeholder="New password (min 4 chars)"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                />
+                <input
+                  type="password"
+                  placeholder="Confirm new password"
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                />
+                <div className="row" style={{ gap: '8px' }}>
+                  <button type="submit" className="b sm" style={{ flex: 1 }}>
+                    Update Password
+                  </button>
+                  <button
+                    type="button"
+                    className="b s sm"
+                    onClick={() => setPwOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       </div>

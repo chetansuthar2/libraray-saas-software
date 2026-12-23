@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useLibrary } from '../../context/LibraryContext';
 import {
   formatDuration,
@@ -29,8 +29,12 @@ export function StudentProfileView() {
     renewStudent,
     openAddonModal,
     openReceipt,
+    updateStudentPassword,
     showToast,
   } = useLibrary();
+
+  const [editingPw, setEditingPw] = useState(false);
+  const [nextStuPw, setNextStuPw] = useState('');
 
   const s = state.students.find((q) => q.id === profileStudentId);
   if (!s) {
@@ -273,6 +277,53 @@ export function StudentProfileView() {
               <b>{s.pw}</b>
             </div>
           </div>
+
+          {!editingPw ? (
+            <button
+              type="button"
+              className="b s sm"
+              style={{ marginTop: '12px', width: '100%' }}
+              onClick={() => {
+                setNextStuPw('');
+                setEditingPw(true);
+              }}
+            >
+              Change Student Password
+            </button>
+          ) : (
+            <form
+              style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (updateStudentPassword(s.id, nextStuPw)) {
+                  setEditingPw(false);
+                  setNextStuPw('');
+                }
+              }}
+            >
+              <input
+                type="text"
+                placeholder="Enter new password (min 4 chars)"
+                value={nextStuPw}
+                onChange={(e) => setNextStuPw(e.target.value)}
+              />
+              <div className="row" style={{ gap: '8px' }}>
+                <button type="submit" className="b sm" style={{ flex: 1 }}>
+                  Save Password
+                </button>
+                <button
+                  type="button"
+                  className="b s sm"
+                  onClick={() => {
+                    setEditingPw(false);
+                    setNextStuPw('');
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
 

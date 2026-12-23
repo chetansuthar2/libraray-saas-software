@@ -2066,6 +2066,30 @@ export function LibraryProvider({ children }) {
     [state.students, profileStudentId, showToast]
   );
 
+  const updateStudentPassword = useCallback(
+    (studentId, newPassword) => {
+      const cleanPw = String(newPassword || '').trim();
+      if (cleanPw.length < 4) {
+        showToast('Password must be at least 4 characters');
+        return false;
+      }
+      const target = state.students.find((s) => s.id === studentId);
+      if (!target) {
+        showToast('Student not found');
+        return false;
+      }
+      setState((prev) => ({
+        ...prev,
+        students: prev.students.map((s) =>
+          s.id === studentId ? { ...s, pw: cleanPw } : s
+        ),
+      }));
+      showToast(`Password updated for ${target.name}`);
+      return true;
+    },
+    [state.students, showToast]
+  );
+
   const markNotificationRead = useCallback((notifId) => {
     setState((prev) => ({
       ...prev,
@@ -2204,6 +2228,7 @@ export function LibraryProvider({ children }) {
     addEnquiry,
     deleteEnquiry,
     deleteStudent,
+    updateStudentPassword,
     markNotificationRead,
     markAllNotificationsRead,
     clearReadNotifications,

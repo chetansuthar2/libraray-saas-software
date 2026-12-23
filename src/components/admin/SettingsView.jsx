@@ -6,6 +6,7 @@ import { BellIcon, NavIcon, TrashIcon } from '../common/Icons';
 export function SettingsView() {
   const {
     state,
+    setView,
     openRuleModal,
     toggleReminderRule,
     deleteReminderRule,
@@ -154,6 +155,24 @@ export function SettingsView() {
         ) : (
           <div className="empty">No rules in this category yet. Click + Add Rule to create one.</div>
         )}
+      </div>
+
+      <div className="card" style={{ marginTop: '16px' }}>
+        <div className="card-head" style={{ marginBottom: 0 }}>
+          <div>
+            <h2>Library Admin Password &amp; Security</h2>
+            <div className="att-sub">
+              Update your Library Admin login password or edit library branding details
+            </div>
+          </div>
+          <button
+            type="button"
+            className="b"
+            onClick={() => setView('profile')}
+          >
+            Change Password →
+          </button>
+        </div>
       </div>
     </>
   );
